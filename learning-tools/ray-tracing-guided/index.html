@@ -1,0 +1,274 @@
+ <!doctype html>
+<!--
+  Ray tracing, step by step.
+  A guided tour of a ray tracer written as a WebGL 2 fragment shader:
+  rays, the camera and projection plane, ray-object intersections,
+  shading, shadow rays and reflection. Each step has an explanation, the
+  equations, a 2D side-view diagram, the live image, and the shader code
+  built so far.
+  Open this file directly in a browser; no server is needed.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ray Tracing, Step by Step</title>
+  <style>
+    :root {
+      --bg: #1e1e1e;
+      --panel: #252526;
+      --panel-2: #2d2d30;
+      --text: #ddd;
+      --dim: #8a8a8a;
+      --comment: #6a9955;
+      --accent: #4fc1ff;
+      --step-bg: #2b3340;
+      --new: #e7a64a;
+      --good: #7ee787;
+      --bad: #ff8f87;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; }
+    body {
+      margin: 0;
+      font-family: system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: flex;
+      flex-direction: column;
+    }
+    [hidden] { display: none !important; }
+    a { color: var(--accent); }
+    code { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.9em; color: #fff; }
+    button {
+      font: inherit; font-size: 0.9rem;
+      background: #3a3a3d; color: var(--text);
+      border: 1px solid #555; border-radius: 4px; padding: 4px 10px; cursor: pointer;
+    }
+    button:hover { background: #48484c; }
+    button:disabled { opacity: 0.4; cursor: default; }
+    b.v { font-weight: bold; font-style: normal; }
+
+    /* ---- Header: title and the topic list with step dots ---- */
+    header { padding: 8px 16px 10px; background: #111; }
+    header h1 { font-size: 1.1rem; margin: 0; }
+    #topicNav { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .sec {
+      display: flex; flex-direction: column; gap: 4px;
+      padding: 5px 10px 6px; border-radius: 6px; background: #222; cursor: pointer;
+      border: 1px solid transparent;
+    }
+    .sec:hover { background: #2a2a2e; }
+    .sec.current { border-color: var(--accent); background: #1f2a35; }
+    .sec.coming { cursor: default; opacity: 0.45; }
+    .sec.coming:hover { background: #222; }
+    .sec .name { font-size: 0.82rem; color: #ccc; white-space: nowrap; }
+    .sec.current .name { color: #fff; font-weight: bold; }
+    .dots { display: flex; gap: 5px; min-height: 11px; }
+    .dot {
+      width: 11px; height: 11px; border-radius: 50%; padding: 0;
+      border: 1.5px solid #777; background: transparent;
+    }
+    .dot:hover { border-color: #fff; background: #555; }
+    .dot.seen { background: #555; }
+    .dot.current { background: var(--accent); border-color: var(--accent); }
+    .soon { font-size: 0.72rem; color: var(--dim); }
+
+    /* ---- Three columns: code | explanation | pictures ---- */
+    main {
+      flex: 1; min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(320px, 430px) minmax(400px, 560px);
+    }
+    main > * { min-height: 0; }
+    /* On wide screens the explanation and the pictures are two columns;
+       on narrower ones they stack, in #rightCol, next to the code. */
+    #rightCol { display: contents; }
+    @media (max-width: 1350px) {
+      main { grid-template-columns: minmax(0, 1fr) minmax(420px, 560px); }
+      #rightCol { display: block; overflow: auto; }
+      #explain, #visuals { overflow: visible; border-right: none; }
+    }
+    @media (max-width: 900px) {
+      main { display: block; overflow: auto; }
+      #rightCol { overflow: visible; }
+      #codePanel { height: 60vh; }
+    }
+
+    /* ---- Left: the shader code ---- */
+    #codePanel { display: flex; flex-direction: column; border-right: 1px solid #333; }
+    .code-head {
+      display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+      padding: 6px 12px; background: var(--panel-2); font-size: 0.86rem;
+    }
+    .fileTabs { display: flex; gap: 4px; }
+    .fileTabs button { font-size: 0.82rem; padding: 3px 9px; }
+    .fileTabs button.current { background: #3b4f63; border-color: var(--accent); color: #fff; }
+    .code-head .legend { color: var(--dim); font-size: 0.8rem; }
+    .legend .bar { display: inline-block; width: 3px; height: 0.9em; vertical-align: -0.1em; margin: 0 3px 0 6px; }
+    #code {
+      flex: 1; overflow: auto; background: var(--panel);
+      font-family: ui-monospace, Menlo, Consolas, monospace;
+      font-size: 13px; line-height: 1.5;
+      padding: 6px 0 30vh;
+    }
+    #codeNote { padding: 6px 14px; font-family: system-ui, sans-serif; font-size: 0.85rem; color: var(--dim); }
+    .line { display: flex; white-space: pre; border-left: 3px solid transparent; }
+    .line .ln { flex: 0 0 3.6em; text-align: right; padding-right: 1em; color: #5a5a5a; user-select: none; }
+    .line .src { flex: 1; }
+    .line.new { border-left-color: var(--new); }
+    .line.step { background: var(--step-bg); }
+    .line.step .ln { color: #8fa3b8; }
+    .tk-cm { color: var(--comment); }
+    .tk-kw { color: #569cd6; }
+    .tk-ty { color: #4ec9b0; }
+    .tk-fn { color: #dcdcaa; }
+    .tk-nm { color: #b5cea8; }
+    .tk-pp { color: #c586c0; }
+
+    /* ---- Middle: the explanation, equations and checks ---- */
+    #explain { overflow: auto; padding: 12px 16px 30px; border-right: 1px solid #333; }
+    .stepHead { display: flex; align-items: center; gap: 8px; }
+    .stepHead .where { color: var(--dim); font-size: 0.85rem; flex: 1; text-align: center; }
+    #stepTitle { font-size: 1.15rem; margin: 8px 0; color: #fff; }
+    #stepText { font-size: 0.95rem; line-height: 1.55; }
+    #stepText p { margin: 0 0 0.7em; }
+    #stepText p.center { text-align: center; font-family: "Cambria Math", "STIX Two Math", Georgia, serif; font-size: 1.05rem; }
+    .eqBox {
+      background: #1a2028; border: 1px solid #34404e; border-radius: 6px;
+      padding: 8px 12px; margin: 10px 0;
+      font-family: "Cambria Math", "STIX Two Math", Georgia, serif; font-size: 1.02rem; line-height: 1.7;
+    }
+    .eqBox .eq { overflow-x: auto; white-space: nowrap; }
+    .eqBox b.v { font-family: Georgia, serif; font-weight: 700; }
+    .eqBox .eqnote { font-family: system-ui, sans-serif; font-size: 0.82rem; color: #aab; }
+    .eqBox .liveEq { border-top: 1px dashed #3a4656; margin-top: 6px; padding-top: 4px; color: #ffd98a; }
+    .eqBox .liveEq .eq { font-size: 0.95rem; }
+
+    .check { background: #232323; border: 1px solid #3a3a3a; border-radius: 6px; padding: 10px 12px; margin: 12px 0; font-size: 0.92rem; }
+    .check .q { margin-bottom: 8px; line-height: 1.45; }
+    .check .q .tag { font-size: 0.75rem; color: var(--accent); text-transform: uppercase; letter-spacing: 0.04em; margin-right: 6px; }
+    .check .opts { display: flex; flex-direction: column; gap: 5px; }
+    .check .opts button { text-align: left; line-height: 1.4; }
+    .check .opts button.right { border-color: var(--good); background: #24352a; }
+    .check .opts button.wrong { border-color: var(--bad); background: #3a2626; }
+    .check .fb { margin-top: 8px; line-height: 1.45; }
+    .check .fb.right { color: var(--good); }
+    .check .fb.wrong { color: var(--bad); }
+    .check.active { border-color: var(--accent); }
+    .swatch { display: inline-block; width: 1em; height: 1em; vertical-align: -0.15em; border: 1px solid #888; border-radius: 3px; margin-right: 4px; }
+
+    .stepFoot { display: flex; gap: 8px; align-items: center; margin-top: 16px; }
+    .stepFoot .spacer { flex: 1; }
+    .stepFoot .keys { color: var(--dim); font-size: 0.8rem; }
+
+    /* ---- Right: the side-view diagram, controls, the live image ---- */
+    #visuals { overflow: auto; padding: 12px 16px 30px; }
+    .panelTitle { font-size: 0.85rem; color: var(--dim); margin: 0 0 4px; display: flex; gap: 8px; }
+    .panelTitle .spacer { flex: 1; }
+    #diagram { display: block; width: 100%; height: 320px; background: #161616; border: 1px solid #333; border-radius: 6px; touch-action: none; }
+    #diagramNote { font-size: 0.8rem; color: #999; margin: 4px 0 8px; line-height: 1.4; }
+    #frame3d { display: block; width: 100%; height: 260px; background: #161616; border: 1px solid #333; border-radius: 6px; }
+    #numberLine { display: block; width: 100%; height: 120px; background: #161616; border: 1px solid #333; border-radius: 6px; margin-bottom: 10px; }
+    .axisTabs { display: flex; gap: 4px; }
+    .axisTabs button { font-size: 0.8rem; padding: 2px 8px; }
+    .axisTabs button.current { background: #3b4f63; border-color: var(--accent); color: #fff; }
+    .imageWrap { cursor: default; }
+    code.cv { color: #dcdcaa; background: #2a2d33; padding: 0 3px; border-radius: 3px; font-size: 0.86em; }
+    .eqBox code.cv { font-size: 0.82em; }
+    mark.expr { background: #6b5a1e; color: inherit; border-radius: 3px; outline: 1px solid #c9a53a; }
+    #frame3dNote { font-size: 0.8rem; color: #999; margin: 4px 0 8px; line-height: 1.4; }
+    #controls { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 12px; font-size: 0.88rem; }
+    #controls .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    #controls label.name { flex: 0 0 9.5em; color: #ccc; }
+    #controls input[type=range] { flex: 1; min-width: 120px; }
+    #controls .val { flex: 0 0 4.5em; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.82rem; color: #ffd98a; }
+    #controls select { font: inherit; font-size: 0.85rem; background: #333; color: #ddd; border: 1px solid #555; border-radius: 4px; }
+    #controls .presets { display: flex; gap: 5px; flex-wrap: wrap; }
+
+    .imageBox { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
+    .imageWrap { position: relative; width: 320px; height: 240px; background: #111; border: 1px solid #333; border-radius: 4px; overflow: hidden; flex: 0 0 auto; }
+    .imageWrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #image { image-rendering: pixelated; }
+    #overlay { pointer-events: none; }
+    #imagePlaceholder { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 20px; color: var(--dim); font-size: 0.9rem; line-height: 1.5; }
+    #imageNote { flex: 1; min-width: 140px; font-size: 0.82rem; color: #aaa; line-height: 1.45; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Ray tracing, step by step</h1>
+    <!-- index.js fills this: one box per topic, one dot per step. -->
+    <nav id="topicNav" aria-label="Topics and steps"></nav>
+  </header>
+
+  <main>
+    <!-- Left: the shader code, built so far. -->
+    <section id="codePanel">
+      <div class="code-head">
+        <div class="fileTabs">
+          <button id="fileFrag">Fragment shader</button>
+          <button id="fileVert">Vertex shader</button>
+        </div>
+        <span class="legend" id="codeLegend"></span>
+      </div>
+      <div id="code"></div>
+    </section>
+
+    <div id="rightCol">
+      <!-- Middle: the explanation, the equations, the checks. -->
+      <section id="explain">
+        <div class="stepHead">
+          <button id="prevTop" aria-label="Previous step">◀ Prev</button>
+          <span class="where" id="stepWhere"></span>
+          <button id="nextTop" aria-label="Next step">Next ▶</button>
+        </div>
+        <h2 id="stepTitle"></h2>
+        <div id="stepText"></div>
+        <div class="eqBox" id="eqBox"></div>
+        <div id="checks"></div>
+        <div class="stepFoot">
+          <button id="prev">◀ Prev</button>
+          <button id="next">Next ▶</button>
+          <span class="spacer"></span>
+          <span class="keys">or use the ← → keys</span>
+        </div>
+      </section>
+
+      <!-- Right: the diagram, the controls, the live image. -->
+      <section id="visuals">
+        <div class="panelTitle"><span>Side view (the plane <i>x</i> = 0)</span><span class="spacer"></span>
+          <button id="resetView" title="Put everything back where it started">Reset</button></div>
+        <canvas id="diagram"></canvas>
+        <div id="diagramNote"></div>
+        <!-- Only on the "follow one pixel" steps: number lines. -->
+        <div id="numberLineBox" hidden>
+          <div class="panelTitle"><span>The picked pixel, line by line</span><span class="spacer"></span>
+            <span class="axisTabs"><button id="axisX">x → a</button><button id="axisY">y → b</button></span></div>
+          <canvas id="numberLine"></canvas>
+        </div>
+        <!-- Only on the camera-frame steps: the frame in 3D. -->
+        <canvas id="frame3d" hidden></canvas>
+        <div id="frame3dNote" hidden>3D view: the camera seen from behind, looking into the picture. Here you can see <b>u</b>, which points out of the screen in the side view. <b>w</b> points back toward you, so it looks short.</div>
+        <div id="controls"></div>
+
+        <div class="panelTitle"><span>The image the shader makes (live WebGL 2)</span></div>
+        <div class="imageBox">
+          <div class="imageWrap">
+            <canvas id="image"></canvas>
+            <canvas id="overlay"></canvas>
+            <div id="imagePlaceholder" hidden></div>
+          </div>
+          <div id="imageNote"></div>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <!-- shaders.js: the shader pieces. stages.js: the topics and steps.
+       index.js: the engine that shows them. -->
+  <script src="shaders.js"></script>
+  <script src="stages.js"></script>
+  <script src="index.js"></script>
+</body>
+</html>

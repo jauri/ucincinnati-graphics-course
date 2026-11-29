@@ -1,0 +1,65 @@
+# Ray tracing, step by step: notes
+
+## 2026-11-29: planned, phase 1 built
+
+Request: a step-by-step guide to ray tracing covering, in order: what a
+ray is (x = p + t d) and how rays relate to the camera and projection
+plane; ray–sphere, ray–plane and ray–triangle intersection; shading at
+the hit point; shadow rays; recursion. Each topic with visuals,
+equations and WebGL 2 code.
+
+Decisions, asked in a dialog:
+- Code view: "built so far": the shader grows topic by topic, and the
+  live image matches the code shown.
+- Ray–triangle: plane hit + three cross-product edge tests.
+- Recursion: reflection only; refraction is an extension.
+- Checks: clicks and choices in each topic (no typed answers).
+
+Plan: build in three phases, with a hand test and commit after each.
+1. Layout, navigation, topics 1–3 (ray, camera, sphere). Done.
+2. Topics 4–6 (plane, triangle, closest hit).
+3. Topics 7–9 (shading, shadows, reflection), plus closing checks.
+
+Phase 1 built: index.html, index.js, shaders.js, stages.js, CLAUDE.md,
+this file. 14 steps (4 + 5 + 5). Linked from the root index.html and
+learning-tools/README.md. Checked in Chrome through a local server: all
+steps load without console errors, the topic 2 and 3 shaders compile, a
+`pickRow` click works. Dragging was not tried by hand.
+
+Phase 2 notes for later: the scene uniforms (one sphere) will need to
+become a small scene (sphere(s), ground plane, triangle); `main3` and
+`uSphere` have until = 99 and will probably be replaced.
+
+## 2026-11-29: topic 2 expanded
+
+- Step 2.1 now says plainly that the ray tracer is the fragment shader,
+  and why (no ray tracing API or compute shaders in WebGL 2; it runs once
+  per pixel and outputs a color; independent rays run in parallel on the
+  GPU). A second check asks why.
+- The single camera-frame step became four (asked in a dialog): the
+  inputs (eye, look-at, up), w, u, v. Each has its own equation, live
+  numbers and checks (w for a simple case; w × up; looking straight up;
+  v's length; v vs. up).
+- New: a small 3D view of the frame on those four steps (asked in the
+  dialog), because the side view can only show u as ⊙. Oblique
+  projection from behind the camera; w points at the viewer and looks
+  short (the caption says so). Rotating it by drag was offered and not
+  chosen.
+- Topic 2 is now 8 steps; 17 steps in all.
+
+## 2026-11-29: "follow one pixel" (old step 2.7 split in three)
+
+The instructor found the pixel → plane step confusing and wanted it to
+use the code's terms. Offered: follow one pixel through the code, with
+three layouts; chosen: B, three steps.
+- 2.7 where is it in the image: pixel = gl_FragCoord.xy (the center),
+  pixel / uResolution as a fraction.
+- 2.8 a and b: − 0.5 centers it, × planeW / planeH scales to the plane.
+- 2.9 the point s: the walk uEye → −w → a u → b v, drawn in the 3D view
+  with the plane and its 16 × 12 pixels.
+- Students click a pixel in the image (16 × 12 on these steps); new check
+  type `pickPixel`. Number lines (x → a or y → b) show one value through
+  each operation, with the dot in the same place on every line.
+- Code highlights can now mark an expression inside a line (`span`).
+- 2.6 now uses planeH / planeW / uResolution in place of h, width, W/H.
+- Topic 2 is 10 steps; 19 steps in all.
