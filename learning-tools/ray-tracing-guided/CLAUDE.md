@@ -103,5 +103,5 @@ date, topics, first-try score and a render of their scene.
 ## Open issues
 - Not yet tried by a person: dragging p, d, the sphere and the triangle
   point by hand; clicking pixels in the image; downloading the PNG.
-- Phase 3 (topics 7–9) built 2026-11-30, not yet reviewed by the
+- Phase 3 (topics 7–9) pushed 2026-11-30 (d04b8de), not yet reviewed by the
   instructor. Dragging the light by hand not tried.
