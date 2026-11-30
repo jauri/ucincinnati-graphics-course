@@ -911,4 +911,539 @@ both views.</p>`,
             },
         ],
     },
+
+    // ================= Topic 4: ray–plane intersection =================
+    {
+        topic: 4,
+        title: 'A plane: a point and a normal',
+        text: `
+<p>A plane is flat and goes on forever. We describe it with one point
+${V('q')} on it and a <b>normal</b> ${V('n')}, a vector perpendicular to
+the plane.</p>
+<p>A point ${V('x')} is on the plane exactly when the vector from
+${V('q')} to ${V('x')} lies in the plane, so it is perpendicular to
+${V('n')}. Perpendicular means the dot product is 0:</p>
+<p class="center">${V('n')} · (${V('x')} − ${V('q')}) = 0</p>
+<p>Our ground is the plane <i>y</i> = height, with ${V('q')} = (0, height, 0)
+and ${V('n')} = (0, 1, 0), straight up. The diagram shows ${V('q')},
+${V('n')}, and ${V('x')} − ${V('q')} for one point ${V('x')} on the plane.
+Change the plane's height.</p>`,
+        eq: [`${V('n')} · (${V('x')} − ${V('q')}) = 0`],
+        live: (ctx) => [`${C('uPlanePoint')} = ${V('q')} = ${fv(ctx.plane.q)}, &nbsp; ${C('uPlaneNormal')} = ${V('n')} = ${fv(ctx.plane.n)}`],
+        code: { file: 'frag', highlight: [{ piece: 'uPlane' }] },
+        diagram: { kind: 'camera', view: 'scene', objects: ['plane'], noRays: true, planeQN: true },
+        controls: ['planeY'],
+        checks: [{
+            type: 'choice',
+            prompt: '<b>n</b> = (0, 1, 0) and <b>q</b> = (0, −1, 0). Is <b>x</b> = (5, −1, −3) on the plane?',
+            options: [
+                { text: 'Yes', correct: true, why: 'Yes: <b>x</b> − <b>q</b> = (5, 0, −3), and (0, 1, 0) · (5, 0, −3) = 0.' },
+                { text: 'No: its <i>x</i> and <i>z</i> are different from <b>q</b>’s', correct: false, why: 'Moving in <i>x</i> and <i>z</i> stays in this plane. Only the height (<i>y</i>) matters here.' },
+                { text: 'Only if <b>n</b> is normalized', correct: false, why: 'Whether a dot product is 0 does not depend on the lengths.' },
+            ],
+        }],
+    },
+    {
+        topic: 4,
+        title: 'Put the ray into the plane’s equation',
+        text: `
+<p>As with the sphere, replace ${V('x')} with the ray, ${V('p')} + <i>t</i> ${V('d')},
+and solve for <i>t</i>.</p>
+<p>The dot product splits into two parts, and only one has <i>t</i> in it.
+So the equation is <b>linear</b> in <i>t</i>: one solution, no quadratic.
+That makes sense: a straight line crosses a flat plane at most once.</p>
+<p>In the code, <code>denom</code> is ${V('n')} · ${V('d')}. Click rays to see
+their numbers.</p>`,
+        eq: [
+            `${V('n')} · (${V('p')} + <i>t</i> ${V('d')} − ${V('q')}) = 0`,
+            `${V('n')} · (${V('p')} − ${V('q')}) + <i>t</i> (${V('n')} · ${V('d')}) = 0`,
+            `<i>t</i> = ${V('n')} · (${V('q')} − ${V('p')}) / (${V('n')} · ${V('d')})`,
+        ],
+        live: (ctx) => {
+            const h = ctx.sel.plane;
+            return [
+                `row ${ctx.sel.j}: ${C('denom')} = ${V('n')} · ${V('d')} = ${fmt(h.denom, 3)}`,
+                `${V('n')} · (${V('q')} − ${V('p')}) = ${fmt(h.num, 3)}`,
+                `<i>t</i> = ${fmt(h.num, 3)} / ${fmt(h.denom, 3)} = ${h.parallel ? '(parallel)' : fmt(h.t)}`,
+            ];
+        },
+        code: { file: 'frag', highlight: [
+            { piece: 'hitPlane', from: 'float denom', to: 'float denom' },
+            { piece: 'hitPlane', from: 'float t =', to: 'float t =' },
+        ] },
+        diagram: { kind: 'camera', view: 'scene', objects: ['plane'], select: true, hits: 'first', planeQN: true },
+        controls: ['planeY'],
+        checks: [{
+            type: 'choice',
+            prompt: 'Why does the plane give one <i>t</i>, when the sphere gave a quadratic with two?',
+            options: [
+                { text: 'The equation is linear in <i>t</i>: a line crosses a flat plane at most once', correct: true, why: 'Yes. A sphere is curved, so a line can go in and out of it.' },
+                { text: 'The plane’s second hit is always behind the eye', correct: false, why: 'There is no second hit: <i>t</i> appears only to the first power.' },
+                { text: 'Because <b>n</b> is a unit vector', correct: false, why: 'The length of <b>n</b> cancels: it is on the top and the bottom of the fraction.' },
+            ],
+        }],
+    },
+    {
+        topic: 4,
+        title: 'When the ray misses the plane',
+        text: `
+<p>Two cases have no hit.</p>
+<p><b>${V('n')} · ${V('d')} = 0:</b> the ray is parallel to the plane, so it
+never reaches it, and the formula would divide by 0. The code checks
+<code>abs(denom) &lt; 1.0e-6</code>, “almost 0”, instead of
+<code>denom == 0.0</code>: with floating-point numbers, a nearly parallel
+ray gives a tiny denominator and a huge, unreliable <i>t</i>.</p>
+<p><b><i>t</i> ≤ <i>t</i><sub>min</sub>:</b> the plane is behind the ray's
+origin. For the ground, these are the rays pointing above the horizon:
+the line meets the plane, but behind the eye (dashed on the selected ray).</p>`,
+        eq: [
+            `${V('n')} · ${V('d')} ≈ 0: parallel, no hit`,
+            `<i>t</i> ≤ <i>t</i><sub>min</sub> or <i>t</i> ≥ <i>t</i><sub>max</sub>: out of range, no hit`,
+        ],
+        live: (ctx) => {
+            const h = ctx.sel.plane;
+            const why = h.parallel ? 'parallel → no hit' : h.tHit === null ? (h.t <= 0 ? 'behind the eye → no hit' : 'out of range → no hit') : 'hit';
+            return [`row ${ctx.sel.j}: ${C('denom')} = ${fmt(h.denom, 3)}, <i>t</i> = ${h.parallel ? '—' : fmt(h.t)} → ${why}`];
+        },
+        code: { file: 'frag', highlight: [
+            { piece: 'hitPlane', from: 'if (abs(denom)', to: 'if (abs(denom)' },
+            { piece: 'hitPlane', from: 'if (t <= tMin', to: 'if (t <= tMin' },
+        ] },
+        diagram: { kind: 'camera', view: 'scene', objects: ['plane'], select: true, hits: 'first', planeBehind: true },
+        controls: ['planeY', 'eyeY'],
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click a ray that does not hit the ground.',
+                test: (j, ctx) => ctx.rows[j].plane.tHit === null,
+                right: 'Yes: it points above the horizon, so the plane is behind the eye along this line.',
+                wrong: 'That ray hits the ground. Try one that points higher.',
+            },
+            {
+                type: 'choice',
+                prompt: 'Why test <code>abs(denom) &lt; 1.0e-6</code> and not <code>denom == 0.0</code>?',
+                options: [
+                    { text: 'Rounding: a nearly parallel ray gives a tiny denom and a huge, unreliable t', correct: true, why: 'Yes. Floating-point results are rarely exactly 0, and dividing by a tiny number blows up.' },
+                    { text: 'GLSL cannot compare floats with ==', correct: false, why: 'It can; the problem is that exact 0 almost never happens.' },
+                    { text: 'To skip planes facing away from the camera', correct: false, why: 'A plane facing away has a negative denom, not a tiny one.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 4,
+        title: 'The ground in the image',
+        text: `
+<p>This topic's <code>main()</code> draws the plane alone; the sphere comes
+back in topic 6.</p>
+<p>To color the ground we need the hit point: <code>rayAt(ray, t)</code>,
+from topic 1. <code>checker</code> turns its <i>x</i> and <i>z</i> into a
+checkerboard: <code>floor(x) + floor(z)</code> is even or odd, one unit
+square at a time.</p>
+<p>The squares get smaller toward the horizon without any extra code:
+that is perspective, and it comes from the rays spreading out from the
+eye.</p>`,
+        eq: [
+            `${V('x')} = ${C('rayAt(ray, t)')}`,
+            `${C('mod(floor(x.x) + floor(x.z), 2.0)')} = 0 or 1`,
+        ],
+        live: (ctx) => {
+            const h = ctx.sel.plane;
+            if (h.tHit === null) return [`row ${ctx.sel.j}: misses the ground → background`];
+            const x = ctx.sel.planePoint;
+            const k = ((Math.floor(x[0]) + Math.floor(x[2])) % 2 + 2) % 2;
+            return [`row ${ctx.sel.j}: ${V('x')} = ${fv(x)}, &nbsp; floor(${fmt(x[0])}) + floor(${fmt(x[2])}) = ${Math.floor(x[0]) + Math.floor(x[2])} → ${k === 0 ? 'light' : 'dark'}`];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'checker' }, { piece: 'main4' }] },
+        diagram: { kind: 'camera', view: 'scene', objects: ['plane'], select: true, hits: 'first', plane: true },
+        image: { rowBand: true },
+        controls: ['planeY', 'eyeY', 'fov', 'res'],
+        preset: { res: 'full' },
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click the lowest ray that misses the ground. Its row in the image is just above the horizon.',
+                test: (j, ctx) => ctx.rows[j].plane.tHit === null && ctx.rows.slice(0, j).every((r) => r.plane.tHit !== null),
+                right: 'Yes: below this row the rays hit the ground; from here up they see the sky.',
+                wrong: 'Not quite: either that ray hits the ground, or a lower ray already misses it.',
+            },
+            {
+                type: 'choice',
+                prompt: 'Where is the horizon in the image?',
+                options: [
+                    { text: 'Where the rays turn from pointing down (d<sub>y</sub> &lt; 0) to pointing up', correct: true, why: 'Yes: a ray with d<sub>y</sub> = 0 is parallel to the ground. Raise the eye: the horizon does not move with the plane height, only with the direction the camera looks.' },
+                    { text: 'Always across the middle of the image', correct: false, why: 'Only when the camera looks level. Raise the eye: the camera tilts down and the horizon moves up.' },
+                    { text: 'Where the ground is 10 units away', correct: false, why: 'The ground goes on forever; there is no fixed distance.' },
+                ],
+            },
+        ],
+    },
+
+    // ================= Topic 5: ray–triangle intersection =================
+    {
+        topic: 5,
+        title: 'A triangle and its plane',
+        text: `
+<p>A triangle is given by its three corners ${V('A')}, ${V('B')} and
+${V('C')}. The three corners lie in one plane, so we can reuse
+<code>hitPlane</code>: we only need the plane's point and normal.</p>
+<p>The point: any corner, say ${V('A')}. The normal: the cross product of
+two edges, (${V('B')} − ${V('A')}) × (${V('C')} − ${V('A')}), which is
+perpendicular to both edges, so to the triangle.</p>
+<p>The order of the corners sets which way ${V('n')} points. Ours go
+counterclockwise as the camera sees them, so ${V('n')} points toward the
+camera (out of the screen in this face-on view, ⊙).</p>
+<p>${V('n')} is not unit length, and that is fine: in
+<i>t</i> = ${V('n')} · (${V('q')} − ${V('p')}) / (${V('n')} · ${V('d')}), its length
+cancels.</p>`,
+        eq: [
+            `${V('n')} = (${V('B')} − ${V('A')}) × (${V('C')} − ${V('A')}), &nbsp; ${V('q')} = ${V('A')}`,
+        ],
+        live: (ctx) => [
+            `${V('B')} − ${V('A')} = ${fv(sub(ctx.tri.B, ctx.tri.A))}, &nbsp; ${V('C')} − ${V('A')} = ${fv(sub(ctx.tri.C, ctx.tri.A))}`,
+            `${V('n')} = ${fv(ctx.tri.n)}`,
+        ],
+        code: { file: 'frag', highlight: [
+            { piece: 'uTriangle' },
+            { piece: 'hitTriangle', from: 'vec3 n =', to: 'vec3 n =' },
+        ] },
+        diagram: { kind: 'face', edges0: true, normal: true },
+        controls: [],
+        checks: [{
+            type: 'choice',
+            prompt: 'You list the corners in the other order: A, C, B. What happens to <b>n</b>?',
+            options: [
+                { text: 'It points the opposite way (away from the camera)', correct: true, why: 'Yes: (C − A) × (B − A) = −(B − A) × (C − A).' },
+                { text: 'Nothing: it is the same triangle', correct: false, why: 'Swapping the two vectors of a cross product flips it.' },
+                { text: 'It becomes the zero vector', correct: false, why: 'Only parallel edges give zero; the edges are the same, just swapped.' },
+            ],
+        }],
+    },
+    {
+        topic: 5,
+        title: 'Step 1: hit the triangle’s plane',
+        text: `
+<p><code>hitTriangle</code> first calls <code>hitPlane</code> with the
+triangle's point ${V('A')} and normal ${V('n')}, then finds the hit point
+${V('x')} with <code>rayAt</code>.</p>
+<p>Hitting the plane is not enough: the plane goes on forever, and the
+triangle is only a small part of it. In the side view, the triangle's
+plane is the dashed line, and the triangle is the solid green part.
+Rays that hit the plane outside the triangle get a hollow marker.</p>
+<p>Next: how to tell whether ${V('x')} is inside the triangle.</p>`,
+        eq: [
+            `<i>t</i> from ${C('hitPlane(ray, A, n, ...)')}, &nbsp; ${V('x')} = ${C('rayAt(ray, t)')}`,
+        ],
+        live: (ctx) => {
+            const h = ctx.sel.tri;
+            if (h.planeT === null) return [`row ${ctx.sel.j}: misses the triangle's plane`];
+            return [
+                `row ${ctx.sel.j}: <i>t</i> = ${fmt(h.planeT)}, &nbsp; ${V('x')} = ${fv(h.x)}`,
+                `inside the triangle? ${h.inside ? 'yes' : 'no'}`,
+            ];
+        },
+        code: { file: 'frag', highlight: [
+            { piece: 'hitTriangle', from: 'float t;', to: 'vec3 x =' },
+        ] },
+        diagram: { kind: 'camera', view: 'far', objects: ['tri'], select: true, triPlane: true },
+        controls: ['eyeY'],
+        checks: [{
+            type: 'pickRow',
+            prompt: 'Click a ray that hits the triangle’s plane but misses the triangle.',
+            test: (j, ctx) => ctx.rows[j].tri.planeT !== null && !ctx.rows[j].tri.inside,
+            right: 'Yes: it reaches the plane above the triangle’s top corner.',
+            wrong: 'That ray hits the triangle itself. Try a higher one.',
+        }],
+    },
+    {
+        topic: 5,
+        title: 'Step 2: one edge test',
+        text: `
+<p>This view looks straight at the triangle. Drag ${V('x')}, or click to
+put it somewhere.</p>
+<p>Take the edge from ${V('A')} to ${V('B')}. The cross product
+(${V('B')} − ${V('A')}) × (${V('x')} − ${V('A')}) is perpendicular to the
+triangle, so it points either the same way as ${V('n')} (toward you, ⊙) or
+the opposite way (away, ⊗). Which one depends on which side of the edge
+${V('x')} is on.</p>
+<p>The dot product with ${V('n')} turns that into a sign: ≥ 0 means the
+inner side (the side where ${V('C')} is), &lt; 0 the outer side. The
+shading shows the edge's inner side.</p>`,
+        eq: [
+            `((${V('B')} − ${V('A')}) × (${V('x')} − ${V('A')})) · ${V('n')} ≥ 0 &nbsp; ⇔ &nbsp; inner side of edge AB`,
+        ],
+        live: (ctx) => [
+            `${V('x')} − ${V('A')} = ${fv(sub(ctx.face.x, ctx.tri.A))}`,
+            `(${V('B')} − ${V('A')}) × (${V('x')} − ${V('A')}) = ${fv(ctx.face.crossAB)}`,
+            `· ${V('n')} = ${fmt(ctx.face.tests[0], 1)} → ${ctx.face.tests[0] >= 0 ? 'inner side' : 'outer side'}`,
+        ],
+        code: { file: 'frag', highlight: [{ piece: 'hitTriangle', from: '// edge AB', to: '// edge AB' }] },
+        diagram: { kind: 'face', edge: 'AB' },
+        controls: [],
+        checks: [
+            {
+                type: 'pickPoint',
+                prompt: 'Click a point <em>outside</em> the triangle that still passes the edge AB test.',
+                test: (x, y, ctx) => ctx.face.tests[0] >= 0 && !ctx.face.inside,
+                right: 'Yes: one edge test only says which side of that one edge’s line the point is on.',
+                wrong: 'Not that one: either it is inside the triangle, or it fails the AB test (below the line through A and B).',
+            },
+            {
+                type: 'choice',
+                prompt: '<b>x</b> is exactly on the edge AB. What is the test value?',
+                options: [
+                    { text: '0, so it counts as inside (the code rejects only &lt; 0)', correct: true, why: 'Yes: <b>x</b> − <b>A</b> is parallel to <b>B</b> − <b>A</b>, and the cross product of parallel vectors is 0.' },
+                    { text: 'Negative', correct: false, why: 'Look at the cross product of two parallel vectors.' },
+                    { text: 'It cannot be computed', correct: false, why: 'It can: the cross product is just the zero vector.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 5,
+        title: 'Step 2, for all three edges',
+        text: `
+<p>${V('x')} is inside the triangle when it is on the inner side of
+<em>all three</em> edges: AB, BC and CA. Each test has the same form:
+from one corner to the next, crossed with ${V('x')} minus the first
+corner, dotted with ${V('n')}.</p>
+<p>The code returns <code>false</code> as soon as one test fails. Only if
+all three pass does it set <code>tHit</code> and return
+<code>true</code>.</p>
+<p>Edges whose test passes are green; failing ones are red. Drag ${V('x')}
+around, including past a corner.</p>`,
+        eq: [
+            `AB: ((${V('B')} − ${V('A')}) × (${V('x')} − ${V('A')})) · ${V('n')} ≥ 0`,
+            `BC: ((${V('C')} − ${V('B')}) × (${V('x')} − ${V('B')})) · ${V('n')} ≥ 0`,
+            `CA: ((${V('A')} − ${V('C')}) × (${V('x')} − ${V('C')})) · ${V('n')} ≥ 0`,
+        ],
+        live: (ctx) => {
+            const t = ctx.face.tests;
+            const s = (v) => `${fmt(v, 1)} ${v >= 0 ? '✓' : '✗'}`;
+            return [`AB: ${s(t[0])} &nbsp; BC: ${s(t[1])} &nbsp; CA: ${s(t[2])} &nbsp; → ${ctx.face.inside ? 'inside' : 'outside'}`];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'hitTriangle', from: '// edge AB', to: 'return true;' }] },
+        diagram: { kind: 'face', edge: 'all' },
+        controls: [],
+        checks: [
+            {
+                type: 'pickPoint',
+                prompt: 'Click a point that fails exactly <em>one</em> edge test.',
+                test: (x, y, ctx) => ctx.face.tests.filter((v) => v < 0).length === 1,
+                right: 'Yes: it is just outside one edge.',
+                wrong: 'Count the red edges: you need exactly one.',
+            },
+            {
+                type: 'pickPoint',
+                prompt: 'Now click a point that fails <em>two</em> edge tests.',
+                test: (x, y, ctx) => ctx.face.tests.filter((v) => v < 0).length === 2,
+                right: 'Yes: past a corner, outside two edges at once. (No point fails all three.)',
+                wrong: 'Count the red edges: you need two. Try beyond a corner.',
+            },
+        ],
+    },
+    {
+        topic: 5,
+        title: 'The triangle in the image',
+        text: `
+<p>This topic's <code>main()</code> draws the triangle alone, in one flat
+color. Every pixel runs <code>hitTriangle</code>: hit the plane, then the
+three edge tests.</p>
+<p>The triangle is upright, behind where the sphere was, at
+<i>z</i> = −7. Raise the eye or change the field of view.</p>`,
+        eq: [`color = triangle color if ${C('hitTriangle(...)')}, else background`],
+        live: (ctx) => [`row ${ctx.sel.j}: ${ctx.sel.tri.tHit === null ? 'miss → background' : 'hit at <i>t</i> = ' + fmt(ctx.sel.tri.tHit)}`],
+        code: { file: 'frag', highlight: [{ piece: 'main5' }] },
+        diagram: { kind: 'camera', view: 'far', objects: ['tri'], select: true, hits: 'first', plane: true },
+        image: { rowBand: true },
+        controls: ['eyeY', 'fov', 'res'],
+        preset: { res: 'full' },
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click the highest ray that hits the triangle.',
+                test: (j, ctx) => {
+                    const hits = ctx.rows.filter((r) => r.tri.tHit !== null).map((r) => r.j);
+                    return hits.length > 0 && j === Math.max(...hits);
+                },
+                right: 'Yes: the triangle’s top corner is in this row of the image.',
+                wrong: 'Not quite: that one misses, or a higher ray still hits.',
+            },
+            {
+                type: 'choice',
+                prompt: 'With the corners in the other order (A, C, B), would the triangle still be drawn?',
+                options: [
+                    { text: 'Yes: n and all three edge tests flip together, so inside points still pass', correct: true, why: 'Yes. This code has no “back side”: it finds the triangle from either side.' },
+                    { text: 'No: n points away, so every test fails', correct: false, why: 'The edge vectors reverse too, and the two sign changes cancel.' },
+                ],
+            },
+        ],
+    },
+
+    // ================= Topic 6: closest hit =================
+    {
+        topic: 6,
+        title: 'Several objects: which one does the ray see?',
+        text: `
+<p>Now the scene has all three objects: the sphere, the ground and the
+triangle. One ray can hit several of them. Which color should its pixel
+get?</p>
+<p>A first try (on purpose, it is wrong): test each object in turn, and
+let every hit overwrite the color. Look at the image: the triangle covers
+the sphere, and the ground shows through it.</p>
+<p>The problem: the color comes from the object tested <em>last</em>, not
+the one the ray reaches <em>first</em>. In the side view, the selected
+ray shows every hit, and which one wins. Switch to “closest hit wins” to
+compare.</p>`,
+        eq: [`the eye sees the hit with the smallest <i>t</i> in range`],
+        live: (ctx) => {
+            const sc = ctx.sel.scene;
+            const list = sc.cands.map((c) => `${c.name} ${fmt(c.t)}`).join(', ') || 'none';
+            return [
+                `row ${ctx.sel.j}: hits at <i>t</i> = ${list}`,
+                `last tested: ${sc.last ? sc.last.name : '—'} &nbsp; closest: ${sc.closest ? sc.closest.name : '—'}`,
+            ];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'traceNaive' }, { piece: 'traceScene' }] },
+        diagram: { kind: 'camera', view: 'far', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', allHits: true },
+        image: { rowBand: true },
+        controls: ['variant'],
+        preset: { variant: 'naive', res: 'full' },
+        checks: [{
+            type: 'choice',
+            prompt: 'With “last object tested wins”, why does the triangle cover the sphere?',
+            options: [
+                { text: 'It is tested after the sphere, so its hit overwrites the sphere’s color', correct: true, why: 'Yes, even though it is farther away (larger t).' },
+                { text: 'The triangle is closer to the eye', correct: false, why: 'Compare the t values on the selected ray: the triangle is at z = −7, behind the sphere.' },
+                { text: 'Triangles are always drawn on top', correct: false, why: 'Nothing here knows about “on top”: only the order of the tests matters in this version.' },
+            ],
+        }],
+    },
+    {
+        topic: 6,
+        title: 'Keep the closest hit: shrink tMax',
+        text: `
+<p>The fix: remember the closest hit so far in <code>best.t</code>, and
+pass it as <code>tMax</code> to the next test. A test then accepts only
+hits <em>closer</em> than the best so far.</p>
+<p>So if the sphere is hit at <i>t</i> = 3.2, the ground test only accepts
+<i>t</i> &lt; 3.2: the ground behind the sphere is rejected, and the
+sphere's color stays.</p>
+<p>This is why every hit function has the range
+<i>t</i><sub>min</sub> &lt; <i>t</i> &lt; <i>t</i><sub>max</sub>. Click rays and
+follow <code>best.t</code>.</p>`,
+        eq: [
+            `${C('best.t')} = ${C('T_FAR')}`,
+            `for each object: hit with ${C('0.0 < t < best.t')} → ${C('best.t = t')}`,
+        ],
+        live: (ctx) => {
+            const steps = ctx.sel.scene.steps;
+            return steps.map((s) => `${s.name}: range (0, ${fmt(s.tMax)}) → ${s.t === null ? 'no hit in range' : 'hit at ' + fmt(s.t) + ', best.t = ' + fmt(s.t)}`);
+        },
+        code: { file: 'frag', highlight: [{ piece: 'traceScene' }] },
+        diagram: { kind: 'camera', view: 'far', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', allHits: true },
+        image: { rowBand: true },
+        controls: ['radius'],
+        preset: { variant: 'closest' },
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click a ray that hits the ground, but where the ground is <em>not</em> the closest hit.',
+                test: (j, ctx) => ctx.rows[j].scene.cands.some((c) => c.name === 'ground') && ctx.rows[j].scene.closest.name !== 'ground',
+                right: 'Yes: the ground test ran with a smaller tMax and rejected that hit.',
+                wrong: 'Not that one: either it misses the ground, or the ground is its closest hit.',
+            },
+            {
+                type: 'choice',
+                prompt: 'Does the order of the three tests in <code>traceScene</code> change the image now?',
+                options: [
+                    { text: 'No: the closest hit wins in any order', correct: true, why: 'Yes. The order only changes how many hits get rejected along the way. (Exact ties are the only exception.)' },
+                    { text: 'Yes: the last test still wins', correct: false, why: 'A later test cannot overwrite unless its t is smaller than best.t.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 6,
+        title: 'The Hit struct and main()',
+        text: `
+<p><code>traceScene</code> needs to return two things: whether the ray
+hit anything, and if so, what it hit. GLSL functions return one value,
+so it returns the <code>bool</code> and fills in an <code>out</code>
+parameter, a <code>Hit</code>.</p>
+<p>For now a <code>Hit</code> holds the distance <code>t</code> and the
+<code>color</code> at the hit point. Topic 7 adds the normal there, for
+shading.</p>
+<p><code>main()</code> is now short: trace the ray; use the hit's color,
+or the sky.</p>`,
+        eq: [`${C('Hit')} = { ${C('t')}, ${C('color')} }`],
+        live: (ctx) => {
+            const c = ctx.sel.scene.closest;
+            return [`row ${ctx.sel.j}: ${c ? `hit.t = ${fmt(c.t)}, hit.color = ${c.name}’s color` : 'traceScene returns false → background'}`];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'hitStruct' }, { piece: 'main6' }] },
+        diagram: { kind: 'camera', view: 'far', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first' },
+        image: { rowBand: true },
+        controls: [],
+        preset: { variant: 'closest' },
+        checks: [{
+            type: 'choice',
+            prompt: 'Why does <code>traceScene</code> return a bool and fill in <code>out Hit best</code>?',
+            options: [
+                { text: 'A GLSL function returns one value; the out parameter carries the second result', correct: true, why: 'Yes. The same pattern is used by every hit function (out float tHit).' },
+                { text: 'Structs cannot be returned in GLSL', correct: false, why: 'They can. But then “no hit” would need a special value; the bool says it directly.' },
+                { text: 'To make it faster', correct: false, why: 'It is about returning two results, not speed.' },
+            ],
+        }],
+    },
+    {
+        topic: 6,
+        title: 'The whole scene in the image',
+        text: `
+<p>The image now shows every object in front of or behind the right
+things: the sphere in front of the triangle, the ground below both.</p>
+<p>Nothing sorts the objects and there is no depth buffer: each pixel's
+ray simply keeps its closest hit. That is how a ray tracer gets
+visibility.</p>
+<p>Drag the sphere, change its size, the ground's height and the camera.
+Everything is still one flat color per object; topic 7 adds light.</p>`,
+        eq: [`each pixel: the color of the closest hit along its ray`],
+        live: (ctx) => {
+            const c = ctx.sel.scene.closest;
+            return [`row ${ctx.sel.j}: ${c ? `${c.name} at <i>t</i> = ${fmt(c.t)}` : 'nothing → background'}`];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'traceScene' }, { piece: 'main6' }] },
+        diagram: { kind: 'camera', view: 'far', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', dragSphere: true, plane: true },
+        image: { rowBand: true },
+        controls: ['radius', 'planeY', 'eyeY', 'fov', 'res'],
+        preset: { variant: 'closest' },
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click a ray whose first hit is the ground.',
+                test: (j, ctx) => ctx.rows[j].scene.closest && ctx.rows[j].scene.closest.name === 'ground',
+                right: 'Yes: its row shows the checkerboard at the middle of the image.',
+                wrong: 'That ray’s first hit is something else (or nothing).',
+            },
+            {
+                type: 'choice',
+                prompt: 'Rasterization uses a depth buffer to keep the nearest triangle at each pixel. What does this ray tracer use instead?',
+                options: [
+                    { text: 'For each pixel’s ray, the smallest t found (best.t)', correct: true, why: 'Yes: tMax = best.t does the job of the depth test.' },
+                    { text: 'It sorts the objects from back to front', correct: false, why: 'The order of the tests does not matter any more (previous step).' },
+                    { text: 'It also uses a depth buffer', correct: false, why: 'The shader writes only fragColor; nothing reads or writes depth.' },
+                ],
+            },
+        ],
+    },
+
+    // ================= The end =================
+    {
+        kind: 'complete',
+        title: 'Completed!',
+        text: '',
+        code: { file: 'frag', highlight: [] },
+        diagram: { kind: 'none' },
+        controls: [],
+    },
 ];

@@ -63,3 +63,30 @@ three layouts; chosen: B, three steps.
 - Code highlights can now mark an expression inside a line (`span`).
 - 2.6 now uses planeH / planeW / uResolution in place of h, width, W/H.
 - Topic 2 is 10 steps; 19 steps in all.
+
+## 2026-11-30: phase 1 committed (a2fa2c9); phase 2 and the completion page
+
+Decisions, asked in a dialog: the completion page unlocks when every
+check is right (retries allowed); it shows name + date + topics + first-
+try score + a render, downloadable as a PNG, with progress saved in the
+browser; topic 6 starts with the wrong image ("last object tested wins");
+the inside test is shown face on with a draggable point.
+
+Built:
+- Shaders: hitPlane, checker, hitTriangle (plane + 3 edge tests), Hit,
+  traceScene (naive and closest variants), main4/5/6. The topic 3
+  constants moved to their own piece.
+- Topics 4 (4 steps), 5 (5 steps), 6 (4 steps); 32 steps plus the
+  completion page.
+- Side view: ground (with q, n, x − q), the triangle's slice, hits colored
+  by object, all hits on the selected ray, the plane met behind the eye,
+  the triangle's plane with inside/outside markers. New face-on view.
+- New check type `pickPoint` (face-on view). New controls: ground height,
+  "which hit wins".
+- Saved progress (localStorage), stable answer keys, first-try tracking,
+  the completion page and its PNG.
+
+Checked in Chrome: every step loads without console errors, all shaders
+compile (topics 2–6, both topic 6 variants), a face-on click answers its
+check, progress survives a reload, the PNG is generated. Test progress
+was cleared afterwards.

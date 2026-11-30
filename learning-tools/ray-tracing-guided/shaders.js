@@ -16,6 +16,11 @@
 // The "language=GLSL" and "/* glsl */" markers turn on GLSL syntax
 // highlighting in JetBrains IDEs and VS Code.
 //
+// Variants: topic 6 starts with a deliberately wrong version ("the last
+// object tested wins"). A piece with variant: 'naive' is used only when
+// the naive version is asked for; variant: 'closest' only when it is not.
+// Pieces without a variant are always used.
+//
 // GLSL comments here stay plain ASCII: some drivers reject other
 // characters even inside comments.
 
@@ -75,6 +80,21 @@ uniform vec3  uSphereCenter;  // the center c
 uniform float uSphereRadius;  // the radius r`,
     },
     {
+        id: 'uPlane', from: 4, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// The ground plane (set from JavaScript).
+uniform vec3 uPlanePoint;   // a point q on the plane
+uniform vec3 uPlaneNormal;  // its normal n`,
+    },
+    {
+        id: 'uTriangle', from: 5, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// The triangle (set from JavaScript), counterclockwise seen from the camera.
+uniform vec3 uTriA;
+uniform vec3 uTriB;
+uniform vec3 uTriC;`,
+    },
+    {
         id: 'ray', from: 1, until: 99,
         // language=GLSL
         code: /* glsl */ `// A ray: x(t) = origin + t * dir.
@@ -124,6 +144,26 @@ vec3 background(vec3 dir) {
 }`,
     },
     {
+        id: 'consts', from: 3, until: 99,
+        // language=GLSL
+        code: /* glsl */ `const vec3  SPHERE_COLOR = vec3(0.90, 0.35, 0.25);
+const float T_FAR = 1.0e30;  // tMax with no real limit`,
+    },
+    {
+        id: 'triColor', from: 5, until: 99,
+        // language=GLSL
+        code: /* glsl */ `const vec3  TRIANGLE_COLOR = vec3(0.35, 0.75, 0.45);`,
+    },
+    {
+        id: 'checker', from: 4, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// A checkerboard on the ground, from the hit point's x and z.
+vec3 checker(vec3 x) {
+    float k = mod(floor(x.x) + floor(x.z), 2.0);  // 0 or 1, alternating
+    return mix(vec3(0.85), vec3(0.35), k);
+}`,
+    },
+    {
         id: 'hitSphere', from: 3, until: 99,
         // language=GLSL
         code: /* glsl */ `// Ray-sphere intersection.
@@ -153,6 +193,102 @@ bool hitSphere(Ray ray, vec3 center, float radius,
 }`,
     },
     {
+        id: 'hitPlane', from: 4, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// Ray-plane intersection: the plane through q with normal n.
+// Returns true if the ray hits it at some t with tMin < t < tMax.
+bool hitPlane(Ray ray, vec3 q, vec3 n,
+              float tMin, float tMax, out float tHit) {
+    float denom = dot(n, ray.dir);                // dot(n, d)
+    if (abs(denom) < 1.0e-6) return false;        // parallel: no hit (and no divide by 0)
+    float t = dot(n, q - ray.origin) / denom;     // t = dot(n, q - p) / dot(n, d)
+    if (t <= tMin || t >= tMax) return false;     // behind the origin, or out of range
+    tHit = t;
+    return true;
+}`,
+    },
+    {
+        id: 'hitTriangle', from: 5, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// Ray-triangle intersection: hit the triangle's plane, then check that
+// the hit point is on the inner side of all three edges.
+bool hitTriangle(Ray ray, vec3 A, vec3 B, vec3 C,
+                 float tMin, float tMax, out float tHit) {
+    vec3 n = cross(B - A, C - A);       // the triangle's normal (not unit length)
+
+    // Step 1: hit the triangle's plane (through A, with normal n).
+    float t;
+    if (!hitPlane(ray, A, n, tMin, tMax, t)) return false;
+    vec3 x = rayAt(ray, t);             // the hit point on the plane
+
+    // Step 2: the edge tests. x is inside if it is on the inner side of
+    // every edge: the cross product points the same way as n.
+    if (dot(cross(B - A, x - A), n) < 0.0) return false;  // edge AB
+    if (dot(cross(C - B, x - B), n) < 0.0) return false;  // edge BC
+    if (dot(cross(A - C, x - C), n) < 0.0) return false;  // edge CA
+
+    tHit = t;
+    return true;
+}`,
+    },
+    {
+        id: 'hitStruct', from: 6, until: 99, variant: 'closest',
+        // language=GLSL
+        code: /* glsl */ `// What a ray hit: how far along it, and the color there.
+struct Hit {
+    float t;      // the distance along the ray
+    vec3 color;   // the color at the hit point
+};`,
+    },
+    {
+        id: 'traceNaive', from: 6, until: 6, variant: 'naive',
+        // language=GLSL
+        code: /* glsl */ `// WRONG ON PURPOSE: test each object in turn, and let every hit
+// overwrite the color. The object tested LAST wins, even if it is
+// behind another one.
+vec3 traceScene(Ray ray) {
+    vec3 color = background(ray.dir);
+    float t;
+    if (hitSphere(ray, uSphereCenter, uSphereRadius, 0.0, T_FAR, t)) {
+        color = SPHERE_COLOR;
+    }
+    if (hitPlane(ray, uPlanePoint, uPlaneNormal, 0.0, T_FAR, t)) {
+        color = checker(rayAt(ray, t));
+    }
+    if (hitTriangle(ray, uTriA, uTriB, uTriC, 0.0, T_FAR, t)) {
+        color = TRIANGLE_COLOR;
+    }
+    return color;
+}`,
+    },
+    {
+        id: 'traceScene', from: 6, until: 99, variant: 'closest',
+        // language=GLSL
+        code: /* glsl */ `// Test every object and keep the closest hit. Each test only accepts
+// hits closer than the closest so far: tMax = best.t.
+bool traceScene(Ray ray, out Hit best) {
+    best.t = T_FAR;
+    bool hitAnything = false;
+    float t;
+    if (hitSphere(ray, uSphereCenter, uSphereRadius, 0.0, best.t, t)) {
+        best.t = t;
+        best.color = SPHERE_COLOR;
+        hitAnything = true;
+    }
+    if (hitPlane(ray, uPlanePoint, uPlaneNormal, 0.0, best.t, t)) {
+        best.t = t;
+        best.color = checker(rayAt(ray, t));
+        hitAnything = true;
+    }
+    if (hitTriangle(ray, uTriA, uTriB, uTriC, 0.0, best.t, t)) {
+        best.t = t;
+        best.color = TRIANGLE_COLOR;
+        hitAnything = true;
+    }
+    return hitAnything;
+}`,
+    },
+    {
         id: 'main2', from: 2, until: 2,
         // language=GLSL
         code: /* glsl */ `void main() {
@@ -164,12 +300,9 @@ bool hitSphere(Ray ray, vec3 center, float radius,
 }`,
     },
     {
-        id: 'main3', from: 3, until: 99,
+        id: 'main3', from: 3, until: 3,
         // language=GLSL
-        code: /* glsl */ `const vec3  SPHERE_COLOR = vec3(0.90, 0.35, 0.25);
-const float T_FAR = 1.0e30;  // tMax with no real limit
-
-void main() {
+        code: /* glsl */ `void main() {
     Ray ray = cameraRay(gl_FragCoord.xy);
 
     // Hit: the sphere's color (no shading yet). Miss: the sky.
@@ -181,17 +314,72 @@ void main() {
     }
 }`,
     },
+    {
+        id: 'main4', from: 4, until: 4,
+        // language=GLSL
+        code: /* glsl */ `void main() {
+    Ray ray = cameraRay(gl_FragCoord.xy);
+
+    // The plane alone, for now (topic 6 puts the scene together).
+    float t;
+    if (hitPlane(ray, uPlanePoint, uPlaneNormal, 0.0, T_FAR, t)) {
+        fragColor = vec4(checker(rayAt(ray, t)), 1.0);
+    } else {
+        fragColor = vec4(background(ray.dir), 1.0);
+    }
+}`,
+    },
+    {
+        id: 'main5', from: 5, until: 5,
+        // language=GLSL
+        code: /* glsl */ `void main() {
+    Ray ray = cameraRay(gl_FragCoord.xy);
+
+    // The triangle alone, for now (topic 6 puts the scene together).
+    float t;
+    if (hitTriangle(ray, uTriA, uTriB, uTriC, 0.0, T_FAR, t)) {
+        fragColor = vec4(TRIANGLE_COLOR, 1.0);
+    } else {
+        fragColor = vec4(background(ray.dir), 1.0);
+    }
+}`,
+    },
+    {
+        id: 'mainNaive', from: 6, until: 6, variant: 'naive',
+        // language=GLSL
+        code: /* glsl */ `void main() {
+    Ray ray = cameraRay(gl_FragCoord.xy);
+    fragColor = vec4(traceScene(ray), 1.0);
+}`,
+    },
+    {
+        id: 'main6', from: 6, until: 99, variant: 'closest',
+        // language=GLSL
+        code: /* glsl */ `void main() {
+    Ray ray = cameraRay(gl_FragCoord.xy);
+
+    // The closest hit's color, or the sky if the ray hits nothing.
+    Hit hit;
+    if (traceScene(ray, hit)) {
+        fragColor = vec4(hit.color, 1.0);
+    } else {
+        fragColor = vec4(background(ray.dir), 1.0);
+    }
+}`,
+    },
 ];
 
 
-// The fragment shader for one topic: its text, and where each piece is.
+// The fragment shader for one topic (and variant: 'closest' or 'naive'):
+// its text, and where each piece is.
 // Returns { lines: [...], pieces: { id: { start, end, from } } } with
 // 1-based, inclusive line numbers.
-function buildFragmentShader(topic) {
+function buildFragmentShader(topic, variant = 'closest') {
     const lines = [];
     const pieces = {};
     for (const piece of FRAGMENT_PIECES) {
         if (topic < piece.from || topic > piece.until) continue;
+        if (piece.variant && piece.variant !== variant) continue;
         if (lines.length > 0) lines.push('');           // a blank line between pieces
         const pieceLines = piece.code.split('\n');
         const start = lines.length + 1;

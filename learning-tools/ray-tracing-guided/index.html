@@ -177,6 +177,16 @@
     code.cv { color: #dcdcaa; background: #2a2d33; padding: 0 3px; border-radius: 3px; font-size: 0.86em; }
     .eqBox code.cv { font-size: 0.82em; }
     mark.expr { background: #6b5a1e; color: inherit; border-radius: 3px; outline: 1px solid #c9a53a; }
+    #certificateBox { display: none; }
+    body.complete #certificateBox { display: block; }
+    body.complete #visuals > :not(#certificateBox) { display: none !important; }
+    #certificate { display: block; width: 100%; height: auto; border-radius: 8px; }
+    ul.todo { padding-left: 1.1em; }
+    ul.todo li { margin: 4px 0; color: var(--dim); font-size: 0.88rem; }
+    ul.todo button { text-align: left; }
+    #stepText .small { font-size: 0.82rem; color: var(--dim); }
+    #certName { font: inherit; padding: 4px 8px; width: 16em; background: #222; color: #fff; border: 1px solid #555; border-radius: 4px; }
+    #controls .presets button.current { background: #3b4f63; border-color: var(--accent); color: #fff; }
     #frame3dNote { font-size: 0.8rem; color: #999; margin: 4px 0 8px; line-height: 1.4; }
     #controls { display: flex; flex-direction: column; gap: 6px; margin: 6px 0 12px; font-size: 0.88rem; }
     #controls .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -237,7 +247,12 @@
 
       <!-- Right: the diagram, the controls, the live image. -->
       <section id="visuals">
-        <div class="panelTitle"><span>Side view (the plane <i>x</i> = 0)</span><span class="spacer"></span>
+        <!-- Only on the completion page. -->
+        <div id="certificateBox">
+          <div class="panelTitle"><span>Your completion image</span></div>
+          <canvas id="certificate" width="1000" height="640"></canvas>
+        </div>
+        <div class="panelTitle"><span id="diagramTitle">Side view (the plane <i>x</i> = 0)</span><span class="spacer"></span>
           <button id="resetView" title="Put everything back where it started">Reset</button></div>
         <canvas id="diagram"></canvas>
         <div id="diagramNote"></div>

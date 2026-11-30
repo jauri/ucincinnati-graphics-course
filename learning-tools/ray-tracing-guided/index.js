@@ -20,12 +20,14 @@
 //   2. State
 //   3. Ray tracing in JavaScript (the same math as the shader)
 //   4. The side view: canvas and coordinates
-//   5. The side view: drawing
+//   5. The side view: drawing (5b: the 3D frame view, 5c: number lines,
+//      5d: the triangle face on)
 //   6. The side view: dragging and clicking
 //   7. The live image (WebGL 2)
 //   8. The code panel
 //   9. The step panel: text, equations, controls, checks
-//  10. Navigation and start
+//  10. Saved progress and the completion page
+//  11. Navigation and start
 
 
 // ---------------------------------------------------------------------
@@ -74,7 +76,19 @@ const DEFAULT_STATE = {
     col: 11,
     // Which number line the "follow one pixel" steps show: 'x' or 'y'.
     axis: 'x',
+    // The ground plane y = planeY (topics 4 and 6).
+    planeY: -1,
+    // The point x in the face-on triangle view (topic 5), in the
+    // triangle's plane z = -7.
+    triP: [0.8, 0.2],
+    // Topic 6: 'naive' (the last object tested wins) or 'closest'.
+    variant: 'closest',
 };
+// The triangle (shader: uTriA, uTriB, uTriC), counterclockwise as the
+// camera sees it. It is upright at z = -7 and crosses the plane x = 0,
+// so the side view can show it.
+const TRI = { A: [-2.5, -1, -7], B: [2.5, -1, -7], C: [0, 2.2, -7] };
+
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
 let state = clone(DEFAULT_STATE);
@@ -126,6 +140,63 @@ function hitSphere(origin, dir, center, radius, tMin, tMax) {
     return result;
 }
 
+// Ray-plane intersection (shader: hitPlane), with all its numbers.
+function hitPlane(origin, dir, q, n, tMin, tMax) {
+    const denom = dot(n, dir);
+    const num = dot(n, sub(q, origin));
+    const parallel = Math.abs(denom) < 1e-6;
+    const t = parallel ? null : num / denom;
+    const tHit = (t !== null && t > tMin && t < tMax) ? t : null;
+    return { denom, num, parallel, t, tHit };
+}
+
+// The three edge tests of a point x in the triangle's plane (shader:
+// the end of hitTriangle). Returns the three values and inside or not.
+function edgeTests(x) {
+    const { A, B, C } = TRI;
+    const n = cross(sub(B, A), sub(C, A));
+    const crossAB = cross(sub(B, A), sub(x, A));
+    const tests = [dot(crossAB, n), dot(cross(sub(C, B), sub(x, B)), n), dot(cross(sub(A, C), sub(x, C)), n)];
+    return { n, crossAB, tests, inside: tests.every((v) => v >= 0) };
+}
+
+// Ray-triangle intersection (shader: hitTriangle).
+function hitTriangle(origin, dir, tMin, tMax) {
+    const n = cross(sub(TRI.B, TRI.A), sub(TRI.C, TRI.A));
+    const pl = hitPlane(origin, dir, TRI.A, n, tMin, tMax);
+    if (pl.tHit === null) return { planeT: null, x: null, inside: false, tHit: null };
+    const x = add(origin, mul(dir, pl.tHit));
+    const e = edgeTests(x);
+    return { planeT: pl.tHit, x, inside: e.inside, tests: e.tests, tHit: e.inside ? pl.tHit : null };
+}
+
+// The scene (shader: traceScene), in the shader's test order. Returns
+// every hit (cands), the closest, the one tested last, and the closest-
+// hit loop's steps (with tMax = best.t) for the equations.
+const OBJECT_ORDER = ['sphere', 'ground', 'triangle'];
+function traceScene(origin, dir, objects = OBJECT_ORDER) {
+    const testOne = (name, tMax) => {
+        if (name === 'sphere') return hitSphere(origin, dir, state.sphereC, state.sphereR, 0, tMax).tHit;
+        if (name === 'ground') return hitPlane(origin, dir, [0, state.planeY, 0], UP, 0, tMax).tHit;
+        return hitTriangle(origin, dir, 0, tMax).tHit;
+    };
+    const names = OBJECT_ORDER.filter((n) => objects.includes(n));
+    const cands = [];
+    for (const name of names) {
+        const t = testOne(name, Infinity);
+        if (t !== null) cands.push({ name, t });
+    }
+    const steps = [];
+    let best = Infinity;
+    for (const name of names) {
+        const t = testOne(name, best);
+        steps.push({ name, tMax: best, t });
+        if (t !== null) best = t;
+    }
+    const closest = cands.length ? cands.reduce((a, b) => (b.t < a.t ? b : a)) : null;
+    return { cands, closest, last: cands.length ? cands[cands.length - 1] : null, steps };
+}
+
 // The ray through the middle of image row j (of ROWS), at a = 0.
 function rowRay(cam, j) {
     const b = ((j + 0.5) / ROWS - 0.5) * cam.planeH;
@@ -157,9 +228,20 @@ function computeContext() {
     for (let j = 0; j < ROWS; j++) {
         const r = rowRay(cam, j);
         r.hit = hitSphere(cam.eye, r.dir, sphere.c, sphere.r, 0, Infinity);
+        r.plane = hitPlane(cam.eye, r.dir, [0, state.planeY, 0], UP, 0, Infinity);
+        r.planePoint = r.plane.tHit !== null ? add(cam.eye, mul(r.dir, r.plane.tHit)) : null;
+        r.tri = hitTriangle(cam.eye, r.dir, 0, Infinity);
+        r.scene = traceScene(cam.eye, r.dir);
         rows.push(r);
     }
-    return { ray1, cam, sphere, rows, sel: rows[state.row], pix: pixelRay(cam, state.col, state.row) };
+    const faceX = [state.triP[0], state.triP[1], TRI.A[2]];
+    const face = { x: faceX, ...edgeTests(faceX) };
+    return {
+        ray1, cam, sphere, rows, sel: rows[state.row], pix: pixelRay(cam, state.col, state.row),
+        plane: { q: [0, state.planeY, 0], n: UP },
+        tri: { ...TRI, n: face.n },
+        face,
+    };
 }
 
 
@@ -181,6 +263,8 @@ function viewBounds(flags, ctx) {
         const y = ctx.cam.eye[1], half = ctx.cam.planeH / 2 + 0.3;
         return { h0: -0.35, h1: 1.45, y0: y - half, y1: y + half };
     }
+    if (flags.kind === 'face') return { h0: -3.6, h1: 3.6, y0: -2.9, y1: 3.0 };   // x and y in the triangle's plane
+    if (flags.view === 'far') return { h0: -1.2, h1: 8.0, y0: -2.6, y1: 2.8 };    // room for the triangle at z = -7
     if (flags.view === 'wide') return { h0: -3.4, h1: 7.2, y0: -2.6, y1: 2.6 };   // room behind the eye
     return { h0: -1.6, h1: 7.2, y0: -2.6, y1: 2.6 };
 }
@@ -215,7 +299,9 @@ const COLORS = {
     plane: '#4fc1ff', d: '#4fc1ff',
     u: '#ff7b72', v: '#7ee787', w: '#79c0ff',
     label: '#ddd', dim: '#888',
+    ground: '#c8c8c8', triangle: '#5fd38a', good: '#7ee787', bad: '#ff8f87',
 };
+const HIT_COLORS = { sphere: COLORS.hit, ground: COLORS.ground, triangle: COLORS.triangle };
 
 function line(A, B, color, width = 1.5, dash = null) {
     const a = toScreen(A), b = toScreen(B);
@@ -324,7 +410,10 @@ function drawCameraDiagram(f, ctx) {
     const cam = ctx.cam;
     const near = f.view === 'near';
 
-    if (f.sphere) {
+    const objects = f.objects || [];
+    if (objects.includes('plane')) drawGround(f, ctx);
+    if (objects.includes('tri')) drawTriangleSlice(f, ctx);
+    if (f.sphere || objects.includes('sphere')) {
         const c = toScreen(ctx.sphere.c);
         dc.beginPath(); dc.arc(c[0], c[1], ctx.sphere.r * view.scale, 0, 2 * Math.PI);
         dc.fillStyle = 'rgba(230, 90, 64, 0.18)'; dc.fill();
@@ -345,7 +434,8 @@ function drawCameraDiagram(f, ctx) {
     // The rays. The selected one is drawn last, on top.
     const order = f.noRays ? [] : ctx.rows.filter((r) => !(f.select && r.j === state.row));
     if (f.select && !f.noRays) order.push(ctx.sel);
-    for (const r of order) {
+    if (objects.length) drawSceneRays(f, ctx, order, objects);
+    else for (const r of order) {
         const isSel = f.select && r.j === state.row;
         const h = r.hit;
         let color = COLORS.ray, dash = null, tEnd = 40;
@@ -461,12 +551,101 @@ function drawCameraDiagram(f, ctx) {
     }
 }
 
+// The ground: the line y = planeY across the view, shaded below.
+function drawGround(f, ctx) {
+    const y = state.planeY;
+    const L = toScreen([0, y, 10]), R = toScreen([0, y, -20]);
+    dc.fillStyle = 'rgba(200, 200, 200, 0.06)';
+    dc.fillRect(0, L[1], view.w, view.h - L[1]);
+    line([0, y, 10], [0, y, -20], COLORS.ground, 2);
+    label('ground (y = ' + fmt(y) + ')', [0, y, -6.2], COLORS.ground, 0, 12);
+    if (f.planeQN) {
+        const q = ctx.plane.q, x = [0, y, -4];
+        dot2(q, 5, COLORS.ground);
+        label('q', q, COLORS.ground, -8, 14, 'right', 'bold 14px system-ui, sans-serif');
+        arrow(q, add(q, mul(UP, 0.9)), '#ffd98a');
+        label('n', add(q, mul(UP, 0.9)), '#ffd98a', 8, 0, 'left', 'bold 14px system-ui, sans-serif');
+        arrow(q, x, '#aaa', 1.5);
+        label('x − q', add(q, mul(sub(x, q), 0.5)), '#aaa', 0, -12, 'center');
+        dot2(x, 4, '#fff');
+        label('x', x, '#fff', 6, -10);
+    }
+}
+
+// The triangle's slice by the plane x = 0: a vertical segment at
+// z = -7, from its base up to its top corner C. With triPlane, also the
+// triangle's whole plane (dashed).
+function drawTriangleSlice(f, ctx) {
+    const z = TRI.A[2];
+    if (f.triPlane) {
+        line([0, -10, z], [0, 10, z], 'rgba(95, 211, 138, 0.5)', 1.5, [6, 5]);
+        label('the triangle’s plane', [0, 2.6, z], 'rgba(95, 211, 138, 0.8)', -6, 0, 'right');
+    }
+    line([0, TRI.A[1], z], [0, TRI.C[1], z], COLORS.triangle, 5);
+    label('C', TRI.C, COLORS.triangle, 8, -4, 'left', 'bold 13px system-ui, sans-serif');
+    label('triangle', [0, 0.6, z], COLORS.triangle, 8, 0);
+}
+
+// Rays in a scene with objects (topics 4-6). Each ray stops at the hit
+// it sees: the closest one, or in topic 6's naive version the one
+// tested last (that ray is drawn on through, since it is wrong).
+function drawSceneRays(f, ctx, order, objects) {
+    const cam = ctx.cam;
+    const names = { sphere: 'sphere', plane: 'ground', tri: 'triangle' };
+    const wanted = objects.map((o) => names[o]);
+    const naive = STEPS[stepIndex].topic === 6 && state.variant === 'naive';
+    for (const r of order) {
+        const isSel = f.select && r.j === state.row;
+        const sc = traceScene(cam.eye, r.dir, wanted);
+        const win = naive ? sc.last : sc.closest;
+        let tEnd = 40;
+        if (f.triPlane) {
+            // Step 1 of hitTriangle: every ray that reaches the plane.
+            if (r.tri.planeT !== null && r.tri.inside) tEnd = r.tri.planeT;
+        } else if (f.hits === 'first' && win && !naive) {
+            tEnd = win.t;
+        }
+        line(cam.eye, add(cam.eye, mul(r.dir, tEnd)), isSel ? COLORS.selected : COLORS.ray, isSel ? 2.5 : 1.2);
+        if (f.triPlane && r.tri.planeT !== null) {
+            const P = add(cam.eye, mul(r.dir, r.tri.planeT));
+            if (r.tri.inside) dot2(P, isSel ? 5.5 : 4, COLORS.triangle);
+            else dot2(P, isSel ? 5.5 : 4, null, '#999');
+        }
+        if (f.hits === 'first' && win && !(isSel && f.allHits)) {
+            dot2(add(cam.eye, mul(r.dir, win.t)), isSel ? 5 : 3.5, HIT_COLORS[win.name]);
+        }
+        if (isSel && f.allHits) {
+            // Every hit on the selected ray, labeled; the winner ringed.
+            sc.cands.forEach((c, k) => {
+                const P = add(cam.eye, mul(r.dir, c.t));
+                const isWin = win && c.name === win.name;
+                dot2(P, isWin ? 7 : 5, HIT_COLORS[c.name], isWin ? '#fff' : null);
+                label(c.name + ' ' + fmt(c.t), P, isWin ? '#fff' : '#bbb', 0, k % 2 ? 18 : -16, 'center', '12px system-ui, sans-serif');
+            });
+        }
+        if (isSel && f.planeBehind && !r.plane.parallel && r.plane.t !== null && r.plane.t < 0) {
+            // The plane is met behind the eye: show where, dashed.
+            const P = add(cam.eye, mul(r.dir, r.plane.t));
+            line(cam.eye, P, COLORS.dim, 1.5, [6, 5]);
+            dot2(P, 5, null, COLORS.ground);
+            label('t = ' + fmt(r.plane.t) + ' (behind)', P, '#bbb', 0, -14, 'center', '12px system-ui, sans-serif');
+        }
+    }
+}
+
 function drawDiagram(ctx) {
     const f = STEPS[stepIndex].diagram;
+    document.getElementById('diagramTitle').innerHTML = f.kind === 'face'
+        ? 'The triangle face on (you look along −<i>z</i>, like the camera)'
+        : 'Side view (the plane <i>x</i> = 0)';
+    if (f.kind === 'none') return;
     setupView(viewBounds(f, ctx));
-    drawGrid();
-    if (f.kind === 'ray') drawRayDiagram(f, ctx);
-    else drawCameraDiagram(f, ctx);
+    if (f.kind === 'face') drawFaceDiagram(f, ctx);
+    else {
+        drawGrid();
+        if (f.kind === 'ray') drawRayDiagram(f, ctx);
+        else drawCameraDiagram(f, ctx);
+    }
     frameCanvas.hidden = !f.frame3d;
     const note3d = document.getElementById('frame3dNote');
     note3d.hidden = !f.frame3d;
@@ -708,6 +887,118 @@ document.getElementById('axisY').addEventListener('click', () => { state.axis = 
 
 
 // ---------------------------------------------------------------------
+// 5d. THE TRIANGLE FACE ON (topic 5)
+//    Looking along -z at the triangle's plane z = -7: world x to the
+//    right, y up. n points toward the viewer. The point x can be dragged.
+// ---------------------------------------------------------------------
+const faceS = (P) => [view.ox + view.scale * P[0], view.oy - view.scale * P[1]];
+const faceW = (sx, sy) => [(sx - view.ox) / view.scale, (view.oy - sy) / view.scale, TRI.A[2]];
+
+function drawFaceDiagram(f, ctx) {
+    const { A, B, C } = TRI;
+    const face = ctx.face;
+    dc.fillStyle = '#161616'; dc.fillRect(0, 0, view.w, view.h);
+    // Grid.
+    dc.lineWidth = 1;
+    for (let x = -3; x <= 3; x++) { const a = faceS([x, -5]), b = faceS([x, 5]); dc.strokeStyle = x ? COLORS.grid : COLORS.axis; dc.beginPath(); dc.moveTo(a[0], a[1]); dc.lineTo(b[0], b[1]); dc.stroke(); }
+    for (let y = -2; y <= 3; y++) { const a = faceS([-5, y]), b = faceS([5, y]); dc.strokeStyle = y ? COLORS.grid : COLORS.axis; dc.beginPath(); dc.moveTo(a[0], a[1]); dc.lineTo(b[0], b[1]); dc.stroke(); }
+
+    const poly = (pts, fill) => {
+        dc.fillStyle = fill; dc.beginPath();
+        pts.map(faceS).forEach((p, i) => (i ? dc.lineTo(p[0], p[1]) : dc.moveTo(p[0], p[1])));
+        dc.closePath(); dc.fill();
+    };
+    const seg2 = (P, Q, color, width, dash) => {
+        const a = faceS(P), b = faceS(Q);
+        dc.strokeStyle = color; dc.lineWidth = width; dc.setLineDash(dash || []);
+        dc.beginPath(); dc.moveTo(a[0], a[1]); dc.lineTo(b[0], b[1]); dc.stroke(); dc.setLineDash([]);
+    };
+    const arr2 = (P, Q, color, name, width = 2.5) => {
+        seg2(P, Q, color, width);
+        const a = faceS(P), b = faceS(Q), ang = Math.atan2(b[1] - a[1], b[0] - a[0]);
+        dc.fillStyle = color; dc.beginPath(); dc.moveTo(b[0], b[1]);
+        dc.lineTo(b[0] - 10 * Math.cos(ang - 0.4), b[1] - 10 * Math.sin(ang - 0.4));
+        dc.lineTo(b[0] - 10 * Math.cos(ang + 0.4), b[1] - 10 * Math.sin(ang + 0.4));
+        dc.closePath(); dc.fill();
+        if (name) {
+            const m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+            dc.font = 'bold 13px system-ui, sans-serif'; dc.textAlign = 'center'; dc.textBaseline = 'middle';
+            dc.fillText(name, m[0] + 14 * Math.sin(ang), m[1] - 14 * Math.cos(ang));
+        }
+    };
+    const text = (str, P, color, dx, dy, align = 'center', font = 'bold 14px system-ui, sans-serif') => {
+        const p = faceS(P); dc.font = font; dc.fillStyle = color; dc.textAlign = align; dc.textBaseline = 'middle';
+        dc.fillText(str, p[0] + dx, p[1] + dy);
+    };
+    // The half-plane on one side of the line through P and Q, toward R.
+    const halfPlane = (P, Q, R, fill) => {
+        const e = normalize(sub(Q, P));
+        let nrm = [-e[1], e[0], 0];
+        if (dot(nrm, sub(R, P)) < 0) nrm = mul(nrm, -1);
+        poly([add(P, mul(e, -50)), add(P, mul(e, 50)), add(add(P, mul(e, 50)), mul(nrm, 50)), add(add(P, mul(e, -50)), mul(nrm, 50))], fill);
+    };
+
+    if (f.edge === 'AB') {
+        halfPlane(A, B, C, 'rgba(126, 231, 135, 0.08)');
+        halfPlane(A, B, add(A, mul(sub(C, A), -1)), 'rgba(255, 143, 135, 0.08)');
+        seg2(add(A, mul(sub(B, A), -5)), add(A, mul(sub(B, A), 5)), 'rgba(255, 255, 255, 0.25)', 1, [4, 4]);
+    }
+    // The triangle.
+    poly([A, B, C], f.edge === 'all' && face.inside ? 'rgba(95, 211, 138, 0.28)' : 'rgba(95, 211, 138, 0.13)');
+    const edges = [[A, B], [B, C], [C, A]];
+    edges.forEach(([P, Q], k) => {
+        let color = COLORS.triangle;
+        if (f.edge === 'all') color = face.tests[k] >= 0 ? COLORS.good : COLORS.bad;
+        if (f.edge === 'AB' && k === 0) color = '#fff';
+        seg2(P, Q, color, f.edge === 'all' || (f.edge === 'AB' && k === 0) ? 3 : 2);
+        if (f.edge === 'all') {
+            // A small arrow at the middle: the edge's direction (A → B → C → A).
+            const M = add(P, mul(sub(Q, P), 0.55)), M0 = add(P, mul(sub(Q, P), 0.45));
+            arr2(M0, M, color, '', 3);
+        }
+    });
+    if (f.edges0) {
+        arr2(A, B, '#ffd98a', 'B − A');
+        arr2(A, C, '#79c0ff', 'C − A');
+    }
+    if (f.edge === 'AB') {
+        arr2(A, B, '#ffd98a', 'B − A');
+        arr2(A, face.x, '#ff9f43', 'x − A');
+        // The cross product points toward you (⊙) or away (⊗).
+        const p = faceS(A), out = face.tests[0] >= 0;
+        const cx = p[0] + 34, cy = p[1] - 30;
+        dc.strokeStyle = out ? COLORS.good : COLORS.bad; dc.lineWidth = 2;
+        dc.beginPath(); dc.arc(cx, cy, 8, 0, 2 * Math.PI); dc.stroke();
+        if (out) { dc.fillStyle = COLORS.good; dc.beginPath(); dc.arc(cx, cy, 2.5, 0, 2 * Math.PI); dc.fill(); }
+        else { dc.beginPath(); dc.moveTo(cx - 5, cy - 5); dc.lineTo(cx + 5, cy + 5); dc.moveTo(cx - 5, cy + 5); dc.lineTo(cx + 5, cy - 5); dc.stroke(); }
+        dc.font = '12px system-ui, sans-serif'; dc.textAlign = 'left'; dc.fillStyle = out ? COLORS.good : COLORS.bad;
+        dc.fillText('(B − A) × (x − A) points ' + (out ? 'toward you' : 'away') + ';  · n = ' + fmt(face.tests[0], 1), cx + 13, cy);
+    }
+    if (f.normal) {
+        const G = mul(add(add(A, B), C), 1 / 3);
+        const p = faceS(G);
+        dc.strokeStyle = '#ffd98a'; dc.fillStyle = '#ffd98a'; dc.lineWidth = 2;
+        dc.beginPath(); dc.arc(p[0], p[1], 9, 0, 2 * Math.PI); dc.stroke();
+        dc.beginPath(); dc.arc(p[0], p[1], 3, 0, 2 * Math.PI); dc.fill();
+        dc.font = '12px system-ui, sans-serif'; dc.textAlign = 'left'; dc.textBaseline = 'middle';
+        dc.fillText('n (toward you)', p[0] + 14, p[1]);
+    }
+    text('A', A, '#fff', -12, 10); text('B', B, '#fff', 12, 10); text('C', C, '#fff', 0, -14);
+    if (!f.edges0) {
+        // The point x, draggable.
+        const p = faceS(face.x);
+        dc.fillStyle = face.inside ? '#ff9f43' : '#ff9f43'; dc.beginPath(); dc.arc(p[0], p[1], 7, 0, 2 * Math.PI); dc.fill();
+        dc.strokeStyle = '#fff'; dc.lineWidth = 1.5; dc.stroke();
+        dc.font = 'bold 14px system-ui, sans-serif'; dc.fillStyle = '#ff9f43'; dc.textAlign = 'left';
+        dc.fillText('x', p[0] + 10, p[1] - 10);
+    }
+    // Axes key.
+    dc.font = '11px system-ui, sans-serif'; dc.fillStyle = '#999'; dc.textAlign = 'left';
+    dc.fillText('x →, y ↑, z = −7 (n toward you)', 10, view.h - 12);
+}
+
+
+// ---------------------------------------------------------------------
 // 6. THE SIDE VIEW: DRAGGING AND CLICKING
 //    Drag: topic 1's p and the tip of d; the sphere.
 //    Click (press and release without moving): select a row's ray.
@@ -728,6 +1019,7 @@ function handleAt(sx, sy, ctx) {
         if (near(ctx.ray1.p, 12)) return 'p';
     }
     if (f.dragSphere && near(ctx.sphere.c, ctx.sphere.r * view.scale + 3)) return 'sphere';
+    if (f.kind === 'face' && !f.edges0) return 'facePoint';   // anywhere: drag or click moves x
     return null;
 }
 
@@ -772,6 +1064,12 @@ diagram.addEventListener('pointermove', (ev) => {
     press.moved = true;
     if (!press.what) return;
     diagram.style.cursor = 'grabbing';
+    if (press.what === 'facePoint') {
+        const P = faceW(sx, sy);
+        state.triP = [Math.max(-3.5, Math.min(3.5, P[0])), Math.max(-2.8, Math.min(2.9, P[1]))];
+        redraw();
+        return;
+    }
     const P = toWorld(sx, sy);
     const clampH = (h) => Math.max(-1.2, Math.min(7, h));
     const clampY = (y) => Math.max(-2.3, Math.min(2.3, y));
@@ -790,6 +1088,16 @@ diagram.addEventListener('pointermove', (ev) => {
 });
 
 diagram.addEventListener('pointerup', (ev) => {
+    if (press && press.what === 'facePoint') {
+        // A click (or the end of a drag) puts x here and answers a check.
+        const [sx, sy] = eventPos(ev);
+        const P = faceW(sx, sy);
+        state.triP = [Math.max(-3.5, Math.min(3.5, P[0])), Math.max(-2.8, Math.min(2.9, P[1]))];
+        answerPick('pickPoint', [state.triP[0], state.triP[1]], computeContext());
+        redraw();
+        press = null;
+        return;
+    }
     if (press && !press.moved) {
         const [sx, sy] = eventPos(ev);
         const ctx = computeContext();
@@ -815,7 +1123,11 @@ const overlay = document.getElementById('overlay');
 const placeholder = document.getElementById('imagePlaceholder');
 const gl = imageCanvas.getContext('webgl2');
 const vao = gl ? gl.createVertexArray() : null;   // empty: no attributes
-const programs = {};                               // by topic
+const programs = {};                               // by "topic:variant"
+
+// Topic 6 has two versions of the shader (see shaders.js); every other
+// topic uses the normal one.
+const variantFor = (topic) => (topic === 6 ? state.variant : 'closest');
 
 function compileShader(type, source) {
     const sh = gl.createShader(type);
@@ -828,23 +1140,26 @@ function compileShader(type, source) {
 }
 
 function programFor(topic) {
-    if (programs[topic]) return programs[topic];
+    const variant = variantFor(topic);
+    const key = topic + ':' + variant;
+    if (programs[key]) return programs[key];
     try {
         const prog = gl.createProgram();
         gl.attachShader(prog, compileShader(gl.VERTEX_SHADER, VERTEX_SHADER_SOURCE));
-        gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, buildFragmentShader(topic).lines.join('\n')));
+        gl.attachShader(prog, compileShader(gl.FRAGMENT_SHADER, buildFragmentShader(topic, variant).lines.join('\n')));
         gl.linkProgram(prog);
         if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
         const loc = {};
-        for (const name of ['uResolution', 'uEye', 'uTarget', 'uFovY', 'uSphereCenter', 'uSphereRadius']) {
+        for (const name of ['uResolution', 'uEye', 'uTarget', 'uFovY', 'uSphereCenter', 'uSphereRadius',
+            'uPlanePoint', 'uPlaneNormal', 'uTriA', 'uTriB', 'uTriC']) {
             loc[name] = gl.getUniformLocation(prog, name);   // null if this topic does not use it
         }
-        programs[topic] = { prog, loc };
+        programs[key] = { prog, loc };
     } catch (err) {
-        console.error('Topic ' + topic + ' shader:', err.message);
-        programs[topic] = { error: err.message };
+        console.error('Topic ' + topic + ' (' + variant + ') shader:', err.message);
+        programs[key] = { error: err.message };
     }
-    return programs[topic];
+    return programs[key];
 }
 
 function showPlaceholder(html) {
@@ -874,6 +1189,11 @@ function drawImage(ctx) {
     gl.uniform1f(p.loc.uFovY, ctx.cam.fovDeg * Math.PI / 180);
     gl.uniform3fv(p.loc.uSphereCenter, ctx.sphere.c);
     gl.uniform1f(p.loc.uSphereRadius, ctx.sphere.r);
+    gl.uniform3fv(p.loc.uPlanePoint, ctx.plane.q);
+    gl.uniform3fv(p.loc.uPlaneNormal, ctx.plane.n);
+    gl.uniform3fv(p.loc.uTriA, TRI.A);
+    gl.uniform3fv(p.loc.uTriB, TRI.B);
+    gl.uniform3fv(p.loc.uTriC, TRI.C);
     gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
@@ -984,7 +1304,7 @@ function renderCode() {
         isNew = () => topic === 2;
         if (step.code.file === 'vert') lines.forEach((_, i) => highlighted.add(i + 1));
     } else {
-        const built = buildFragmentShader(topic);
+        const built = buildFragmentShader(topic, variantFor(topic));
         lines = built.lines;
         const newLines = new Set();
         for (const id in built.pieces) {
@@ -995,7 +1315,12 @@ function renderCode() {
         if (step.code.file === 'frag') {
             for (const h of step.code.highlight) {
                 const pc = built.pieces[h.piece];
-                if (!pc) { console.warn('No piece', h.piece, 'in topic', topic); continue; }
+                if (!pc) {
+                    // A piece of the other topic-6 version is simply not shown.
+                    const def = FRAGMENT_PIECES.find((x) => x.id === h.piece);
+                    if (!(def && def.variant)) console.warn('No piece', h.piece, 'in topic', topic);
+                    continue;
+                }
                 const a = h.from ? findLine(lines, h.from, pc.start, pc.end) : pc.start;
                 const b = h.to ? findLine(lines, h.to, a || pc.start, pc.end) : pc.end;
                 if (a && b) for (let n = a; n <= b; n++) {
@@ -1007,6 +1332,9 @@ function renderCode() {
     }
 
     let html = '';
+    if (isComplete(step)) {
+        html += '<div id="codeNote">Your ray tracer so far: the whole fragment shader.</div>';
+    }
     if (codeFile === 'frag' && topic === 1) {
         html += '<div id="codeNote">Not a whole program yet: <code>main()</code> comes in topic 2.</div>';
     }
@@ -1052,6 +1380,7 @@ const CONTROL_DEFS = {
     eyeY:   { label: 'eye height <i>e<sub>y</sub></i>', min: -0.8, max: 2, step: 0.05, key: 'eyeY', show: (v) => fmt(v) },
     fov:    { label: 'field of view θ', min: 15, max: 100, step: 1, key: 'fovDeg', show: (v) => v + '°' },
     radius: { label: 'sphere radius <i>r</i>', min: 0.2, max: 2, step: 0.05, key: 'sphereR', show: (v) => fmt(v) },
+    planeY: { label: 'ground height', min: -2, max: -0.9, step: 0.05, key: 'planeY', show: (v) => fmt(v) },
 };
 
 function renderControls() {
@@ -1075,6 +1404,13 @@ function renderControls() {
         } else if (name === 'unitD') {
             row.innerHTML = `<label><input type="checkbox" ${state.unitD ? 'checked' : ''}> Unit-length <b>d</b> (use <b>d</b> / |<b>d</b>|)</label>`;
             row.querySelector('input').addEventListener('change', (ev) => { state.unitD = ev.target.checked; redraw(); });
+        } else if (name === 'variant') {
+            row.innerHTML = `<label class="name">which hit wins</label><span class="presets">` +
+                `<button data-v="naive">Last object tested wins</button><button data-v="closest">Closest hit wins</button></span>`;
+            row.querySelectorAll('button').forEach((b) => {
+                if (b.dataset.v === state.variant) b.classList.add('current');
+                b.addEventListener('click', () => { state.variant = b.dataset.v; renderControls(); renderCode(); redraw(); });
+            });
         } else if (name === 'res') {
             row.innerHTML = `<label class="name">image size</label><select>` +
                 ['16x12', '64x48', 'full'].map((r) =>
@@ -1107,18 +1443,21 @@ function renderEquations(ctx) {
 }
 
 // --- Checks ---
-const answerKey = (k) => stepIndex + ':' + k;
+// Answers are saved by the step's topic and title (not its number), so
+// saved progress survives steps being added.
+const checkKey = (i, k) => (STEPS[i].topic + '|' + STEPS[i].title + '|' + k);
+const answerKey = (k) => checkKey(stepIndex, k);
 
 function renderChecks() {
     const step = STEPS[stepIndex];
     const box = document.getElementById('checks');
     box.innerHTML = '';
-    const active = Math.max(activePick('pickRow'), activePick('pickPixel'));
+    const active = Math.max(activePick('pickRow'), activePick('pickPixel'), activePick('pickPoint'));
     (step.checks || []).forEach((c, k) => {
         const a = answers[answerKey(k)] || { tried: [], right: false, feedback: null };
         const div = document.createElement('div');
         div.className = 'check' + (k === active ? ' active' : '');
-        const tag = c.type === 'pickRow' ? 'Click in the diagram' : c.type === 'pickPixel' ? 'Click in the image' : 'Check';
+        const tag = (c.type === 'pickRow' || c.type === 'pickPoint') ? 'Click in the diagram' : c.type === 'pickPixel' ? 'Click in the image' : 'Check';
         div.innerHTML = `<div class="q"><span class="tag">${tag}</span>${c.prompt}</div>`;
         if (c.type === 'choice') {
             const opts = document.createElement('div');
@@ -1128,11 +1467,13 @@ function renderChecks() {
                 b.innerHTML = o.text;
                 if (a.tried.includes(i)) b.classList.add(o.correct ? 'right' : 'wrong');
                 b.addEventListener('click', () => {
-                    const rec = answers[answerKey(k)] || { tried: [], right: false };
+                    // first: was the first answer right? (for the score on the completion page)
+                    const rec = answers[answerKey(k)] || { tried: [], right: false, first: o.correct };
                     if (!rec.tried.includes(i)) rec.tried.push(i);
                     if (o.correct) rec.right = true;
                     rec.feedback = { ok: o.correct, html: o.why };
                     answers[answerKey(k)] = rec;
+                    saveProgress();
                     renderChecks();
                 });
                 opts.appendChild(b);
@@ -1168,7 +1509,9 @@ function answerPick(type, args, ctx) {
     if (k < 0) return;
     const c = STEPS[stepIndex].checks[k];
     const ok = c.test(...args, ctx);
-    answers[answerKey(k)] = { tried: [], right: ok, feedback: { ok, html: ok ? c.right : c.wrong } };
+    const before = answers[answerKey(k)];
+    answers[answerKey(k)] = { tried: [], right: ok, first: before ? before.first : ok, feedback: { ok, html: ok ? c.right : c.wrong } };
+    saveProgress();
     renderChecks();
 }
 
@@ -1177,7 +1520,12 @@ function renderNotes() {
     const step = STEPS[stepIndex];
     const f = step.diagram;
     let d = '';
-    if (f.kind === 'ray') {
+    if (f.kind === 'none') {
+        d = '';
+    } else if (f.kind === 'face') {
+        d = f.edges0 ? 'The triangle seen straight on, from the camera’s side. The normal n points out of the screen, toward you.'
+            : 'Drag x, or click to put it somewhere. Its edge tests update as it moves.';
+    } else if (f.kind === 'ray') {
         d = 'Drag <b>p</b> or the tip of the arrow <b>d</b>.';
     } else if (f.noRays) {
         d = 'The eye, the look-at point and the camera’s frame, from the side. Change the eye height with the slider.';
@@ -1194,6 +1542,11 @@ function renderNotes() {
     let n = '';
     if (step.topic === 2) n = 'Each pixel is colored by its ray’s direction, 0.5 <b>d</b> + 0.5.';
     if (step.topic === 3) n = 'A ray that hits the sphere: the sphere’s color. A miss: the sky.';
+    if (step.topic === 4) n = 'A ray that hits the ground: the checkerboard. A miss: the sky.';
+    if (step.topic === 5) n = 'A ray that hits the triangle: its color. A miss: the sky.';
+    if (step.topic === 6) n = state.variant === 'naive'
+        ? '<b>Wrong on purpose:</b> each pixel shows the object tested last.'
+        : 'Each pixel shows the closest object its ray hits.';
     if (step.topic >= 2) {
         const [W, H] = imageSize();
         n += ` The image is ${W} × ${H} pixels, so the shader traces ${(W * H).toLocaleString('en-US')} rays.`;
@@ -1205,6 +1558,7 @@ function renderNotes() {
 
 // Redraw everything that depends on the state.
 function redraw() {
+    if (isComplete(STEPS[stepIndex])) { renderEquations(computeContext()); drawCertificate(); return; }
     const ctx = computeContext();
     drawDiagram(ctx);
     drawImage(ctx);
@@ -1216,17 +1570,243 @@ function redraw() {
 
 
 // ---------------------------------------------------------------------
-// 10. NAVIGATION AND START
+// 10. SAVED PROGRESS AND THE COMPLETION PAGE
+//    Answers, the steps seen, and the student's name are saved in this
+//    browser (localStorage), so a reload does not lose them. If storage
+//    is blocked, everything still works for the visit.
+//    The completion page unlocks when every check is answered right
+//    (retries allowed). Then it draws an image with the student's name,
+//    the date, the topics, the first-try score and a render of their
+//    scene, which they can download and submit.
+// ---------------------------------------------------------------------
+const STORAGE_KEY = 'rayTracingGuide.v1';
+let studentName = '';
+
+// The completion step's shader is the last topic's.
+const LAST_TOPIC = Math.max(...STEPS.filter((s) => s.kind !== 'complete').map((s) => s.topic));
+STEPS.forEach((s) => { if (s.kind === 'complete') s.topic = LAST_TOPIC; });
+const isComplete = (step) => step.kind === 'complete';
+
+function saveProgress() {
+    try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            answers, seen: [...seenSteps].map((i) => STEPS[i].title), name: studentName,
+        }));
+    } catch (e) { /* storage blocked: progress lasts for this visit only */ }
+}
+
+function loadProgress() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
+        if (!saved) return;
+        Object.assign(answers, saved.answers || {});
+        for (const title of saved.seen || []) {
+            const i = STEPS.findIndex((st) => st.title === title);
+            if (i >= 0) seenSteps.add(i);
+        }
+        studentName = saved.name || '';
+    } catch (e) { /* nothing saved, or storage blocked */ }
+}
+
+function clearProgress() {
+    for (const k of Object.keys(answers)) delete answers[k];
+    seenSteps.clear();
+    studentName = '';
+    try { localStorage.removeItem(STORAGE_KEY); } catch (e) { /* ignore */ }
+}
+
+// Every check in the guide, with whether it is done and right first time.
+function allChecks() {
+    const list = [];
+    STEPS.forEach((st, i) => {
+        if (isComplete(st)) return;
+        (st.checks || []).forEach((c, k) => {
+            const a = answers[checkKey(i, k)];
+            list.push({ i, k, right: !!(a && a.right), first: !!(a && a.right && a.first) });
+        });
+    });
+    return list;
+}
+
+// The completion page's text: what is left to do, or the name box.
+function renderComplete() {
+    const checks = allChecks();
+    const missing = checks.filter((c) => !c.right);
+    let html = '';
+    if (missing.length) {
+        html += `<p>You have answered <b>${checks.length - missing.length}</b> of <b>${checks.length}</b> checks.
+            Your completion image unlocks when every check is answered right (retries are fine).</p>
+            <p>Still to do:</p><ul class="todo">`;
+        const byStep = new Map();
+        for (const c of missing) byStep.set(c.i, (byStep.get(c.i) || 0) + 1);
+        for (const [i, n] of byStep) {
+            const st = STEPS[i];
+            const inTopic = STEPS.filter((x) => x.topic === st.topic && !isComplete(x));
+            html += `<li><button data-step="${i}">Topic ${st.topic}, step ${inTopic.indexOf(st) + 1}: ${st.title}</button>
+                ${n > 1 ? n + ' checks' : '1 check'}</li>`;
+        }
+        html += '</ul>';
+    } else {
+        html += `<p><b>Congratulations!</b> You worked through every step and answered every check.</p>
+            <p><label>Your name: <input id="certName" maxlength="60" value="${escapeHtml(studentName)}" placeholder="First and last name"></label></p>
+            <p><button id="downloadCert">Download the image</button></p>
+            <p class="small">Submit the downloaded PNG to show that you finished.</p>`;
+    }
+    html += `<p class="small"><button id="startOver">Start over</button> clears your saved progress in this browser.</p>`;
+    const box = document.getElementById('stepText');
+    box.innerHTML = html;
+
+    box.querySelectorAll('button[data-step]').forEach((b) => b.addEventListener('click', () => goToStep(Number(b.dataset.step))));
+    const nameInput = document.getElementById('certName');
+    if (nameInput) nameInput.addEventListener('input', () => { studentName = nameInput.value; saveProgress(); drawCertificate(); });
+    const dl = document.getElementById('downloadCert');
+    if (dl) dl.addEventListener('click', downloadCertificate);
+    const so = document.getElementById('startOver');
+    so.addEventListener('click', () => {
+        // Two clicks, so it is not cleared by accident.
+        if (so.dataset.armed) { clearProgress(); goToStep(0); return; }
+        so.dataset.armed = '1';
+        so.textContent = 'Click again to clear everything';
+    });
+}
+
+// The student's scene, rendered by the last topic's shader into a new
+// canvas (copied right after drawing, while the WebGL image is fresh).
+function renderThumbnail(W, H) {
+    const out = document.createElement('canvas');
+    out.width = W; out.height = H;
+    if (!gl) return out;
+    const savedVariant = state.variant;
+    state.variant = 'closest';
+    const p = programFor(LAST_TOPIC);
+    state.variant = savedVariant;
+    if (p.error) return out;
+    const ctx = computeContext();
+    imageCanvas.width = W; imageCanvas.height = H;
+    gl.viewport(0, 0, W, H);
+    gl.useProgram(p.prog);
+    gl.uniform2f(p.loc.uResolution, W, H);
+    gl.uniform3fv(p.loc.uEye, ctx.cam.eye);
+    gl.uniform3fv(p.loc.uTarget, ctx.cam.target);
+    gl.uniform1f(p.loc.uFovY, ctx.cam.fovDeg * Math.PI / 180);
+    gl.uniform3fv(p.loc.uSphereCenter, ctx.sphere.c);
+    gl.uniform1f(p.loc.uSphereRadius, ctx.sphere.r);
+    gl.uniform3fv(p.loc.uPlanePoint, ctx.plane.q);
+    gl.uniform3fv(p.loc.uPlaneNormal, ctx.plane.n);
+    gl.uniform3fv(p.loc.uTriA, TRI.A);
+    gl.uniform3fv(p.loc.uTriB, TRI.B);
+    gl.uniform3fv(p.loc.uTriC, TRI.C);
+    gl.bindVertexArray(vao);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+    out.getContext('2d').drawImage(imageCanvas, 0, 0);
+    return out;
+}
+
+const certCanvas = document.getElementById('certificate');
+let certDate = new Date();
+
+function drawCertificate() {
+    const checks = allChecks();
+    const unlocked = checks.every((c) => c.right);
+    const W = certCanvas.width, H = certCanvas.height;   // fixed 1000 x 640: the downloaded size
+    const g = certCanvas.getContext('2d');
+    // Background and border.
+    const bg = g.createLinearGradient(0, 0, W, H);
+    bg.addColorStop(0, '#13233a'); bg.addColorStop(1, '#2a1838');
+    g.fillStyle = bg; g.fillRect(0, 0, W, H);
+    g.strokeStyle = '#e7c35a'; g.lineWidth = 6; g.strokeRect(18, 18, W - 36, H - 36);
+    g.strokeStyle = 'rgba(231, 195, 90, 0.4)'; g.lineWidth = 1.5; g.strokeRect(30, 30, W - 60, H - 60);
+
+    // A small ray-tracing motif: an eye sending rays to a sphere.
+    g.save();
+    g.globalAlpha = 0.35;
+    for (let k = -3; k <= 3; k++) {
+        g.strokeStyle = '#ffd166'; g.lineWidth = 1.2;
+        g.beginPath(); g.moveTo(70, 90); g.lineTo(190, 90 + k * 14); g.stroke();
+    }
+    g.fillStyle = '#e65a40'; g.beginPath(); g.arc(205, 90, 26, 0, 2 * Math.PI); g.fill();
+    g.fillStyle = '#fff'; g.beginPath(); g.arc(70, 90, 5, 0, 2 * Math.PI); g.fill();
+    g.restore();
+
+    g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+    g.fillStyle = '#e7c35a'; g.font = '600 22px system-ui, sans-serif';
+    g.fillText('RAY TRACING, STEP BY STEP', 260, 82);
+    g.fillStyle = '#fff'; g.font = 'bold 64px Georgia, serif';
+    g.fillText(unlocked ? 'Completed!' : 'Not finished yet', 260, 150);
+
+    g.font = '20px system-ui, sans-serif'; g.fillStyle = '#ccd';
+    g.fillText('This is to show that', 70, 215);
+    g.font = 'bold 40px Georgia, serif'; g.fillStyle = unlocked ? '#ffd98a' : '#888';
+    g.fillText(studentName.trim() || (unlocked ? '(type your name)' : '—'), 70, 265);
+    g.strokeStyle = 'rgba(255, 255, 255, 0.3)'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(70, 280); g.lineTo(560, 280); g.stroke();
+
+    g.font = '19px system-ui, sans-serif'; g.fillStyle = '#ccd';
+    g.fillText('worked through these topics and wrote a ray tracer in a', 70, 320);
+    g.fillText('WebGL 2 fragment shader:', 70, 346);
+    const topics = TOPICS.filter((t) => t.id <= LAST_TOPIC);
+    // Two columns, room for all 9 topics (5 rows).
+    g.font = '15px system-ui, sans-serif'; g.fillStyle = '#fff';
+    const perCol = Math.ceil(topics.length / 2);
+    topics.forEach((t, k) => {
+        const col = k < perCol ? 0 : 1;
+        const row = col ? k - perCol : k;
+        g.fillText('✓  ' + t.id + '. ' + t.name, 80 + col * 270, 384 + row * 26);
+    });
+
+    const firsts = checks.filter((c) => c.first).length;
+    g.font = '18px system-ui, sans-serif'; g.fillStyle = '#ccd';
+    g.fillText(unlocked
+        ? `All ${checks.length} checks answered · ${firsts} right on the first try`
+        : `${checks.filter((c) => c.right).length} of ${checks.length} checks answered so far`, 70, 548);
+    g.fillText(certDate.toLocaleString('en-US', { dateStyle: 'long', timeStyle: 'short' }), 70, 576);
+
+    // The student's render.
+    const thumb = renderThumbnail(320, 240);
+    const tx = W - 70 - 320, ty = 200;
+    g.fillStyle = '#000'; g.fillRect(tx - 4, ty - 4, 328, 248);
+    g.drawImage(thumb, tx, ty);
+    g.font = '15px system-ui, sans-serif'; g.fillStyle = '#ccd'; g.textAlign = 'center';
+    g.fillText('My ray tracer’s image', tx + 160, ty + 270);
+
+    if (!unlocked) {
+        g.fillStyle = 'rgba(0, 0, 0, 0.45)'; g.fillRect(0, 0, W, H);
+        g.fillStyle = '#fff'; g.font = 'bold 28px system-ui, sans-serif'; g.textAlign = 'center';
+        g.fillText('Answer every check to unlock', W / 2, H - 70);
+    }
+}
+
+function downloadCertificate() {
+    certDate = new Date();
+    drawCertificate();
+    const safe = (studentName.trim() || 'student').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    certCanvas.toBlob((blob) => {
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'ray-tracing-completed-' + safe + '.png';
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }, 'image/png');
+}
+
+
+// ---------------------------------------------------------------------
+// 11. NAVIGATION AND START
 // ---------------------------------------------------------------------
 function renderNav() {
     const nav = document.getElementById('topicNav');
     nav.innerHTML = '';
-    const current = STEPS[stepIndex].topic;
-    for (const topic of TOPICS) {
-        const steps = STEPS.map((s, i) => ({ s, i })).filter((x) => x.s.topic === topic.id);
+    const current = isComplete(STEPS[stepIndex]) ? 'done' : STEPS[stepIndex].topic;
+    const groups = TOPICS.map((t) => ({ id: t.id, label: t.id + '. ' + t.name }));
+    groups.push({ id: 'done', label: '✓ Completed' });
+    for (const topic of groups) {
+        const steps = STEPS.map((s, i) => ({ s, i }))
+            .filter((x) => (topic.id === 'done' ? isComplete(x.s) : !isComplete(x.s) && x.s.topic === topic.id));
         const box = document.createElement('div');
         box.className = 'sec' + (topic.id === current ? ' current' : '') + (steps.length ? '' : ' coming');
-        box.innerHTML = `<span class="name">${topic.id}. ${topic.name}</span>`;
+        box.innerHTML = `<span class="name">${topic.label}</span>`;
         const dots = document.createElement('div');
         dots.className = 'dots';
         if (steps.length === 0) {
@@ -1252,12 +1832,14 @@ function goToStep(i) {
     seenSteps.add(stepIndex);
     codeFile = step.code.file;
 
-    const inTopic = STEPS.filter((s) => s.topic === step.topic);
+    const inTopic = STEPS.filter((s) => s.topic === step.topic && !isComplete(s));
     const k = inTopic.indexOf(step) + 1;
-    document.getElementById('stepWhere').textContent =
-        `Topic ${step.topic}: ${TOPICS[step.topic - 1].name} · step ${k} of ${inTopic.length}`;
+    document.getElementById('stepWhere').textContent = isComplete(step) ? 'The end'
+        : `Topic ${step.topic}: ${TOPICS[step.topic - 1].name} · step ${k} of ${inTopic.length}`;
     document.getElementById('stepTitle').textContent = step.title;
-    document.getElementById('stepText').innerHTML = step.text;
+    document.body.classList.toggle('complete', isComplete(step));
+    if (isComplete(step)) renderComplete();
+    else document.getElementById('stepText').innerHTML = step.text;
     for (const id of ['prev', 'prevTop']) document.getElementById(id).disabled = stepIndex === 0;
     for (const id of ['next', 'nextTop']) document.getElementById(id).disabled = stepIndex === STEPS.length - 1;
     document.getElementById('explain').scrollTop = 0;
@@ -1267,6 +1849,7 @@ function goToStep(i) {
     renderControls();
     renderChecks();
     redraw();
+    saveProgress();
     history.replaceState(null, '', '?step=' + (stepIndex + 1));
 }
 
@@ -1286,6 +1869,7 @@ document.getElementById('resetView').addEventListener('click', () => {
 });
 window.addEventListener('resize', redraw);
 
-// Start at ?step=N, or the first step.
+// Start at ?step=N, or the first step, with any saved progress.
+loadProgress();
 const startStep = parseInt(new URLSearchParams(window.location.search).get('step'), 10);
 goToStep(isFinite(startStep) ? startStep - 1 : 0);
