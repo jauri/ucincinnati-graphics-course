@@ -90,3 +90,31 @@ Checked in Chrome: every step loads without console errors, all shaders
 compile (topics 2–6, both topic 6 variants), a face-on click answers its
 check, progress survives a reload, the PNG is generated. Test progress
 was cleared afterwards.
+
+## 2026-11-30: phase 2 pushed (97a344d); phase 3 built
+
+Decisions, asked in a dialog: a directional light for shading, then a
+point light for shadows (so the shadow ray's limit, lightDist, repeats
+topic 6's tMax idea); only the sphere reflects; build all three topics,
+then review.
+
+Built:
+- Shaders: Hit gets a normal (topic 7) and a mirror amount (topic 9);
+  shade() in three versions for topic 7 (ambient / diffuse / full), one
+  with a point light and shadow ray from topic 8; shadowRay() with and
+  without the offset (the acne version); reflectDir() and a bounce loop
+  in main() with uMaxDepth.
+- Topics 7 (5 steps), 8 (4), 9 (4); 45 steps plus the completion page,
+  75 checks.
+- Side view: normals at the hits, the sun's parallel light, a draggable
+  point light, n / l / v / h at the selected hit, shadow rays (blocked
+  ones red with ✗), the selected ray's bounces. A taller view ('lit').
+- Controls: sun angle, shininess, light x, shadow-ray start, max depth.
+
+Checked in Chrome: every step loads without console warnings, all six new
+shader versions compile, every new click check has at least one right
+row with the step's preset, shadow acne is visible without the offset,
+the certificate shows 9 topics and a render with reflections. Test
+progress was cleared. The default point light was moved from
+(0, 4, −5) to (0, 4.4, −3.6): from behind, the sphere's visible side was
+dark.

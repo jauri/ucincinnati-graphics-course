@@ -16,10 +16,14 @@
 // The "language=GLSL" and "/* glsl */" markers turn on GLSL syntax
 // highlighting in JetBrains IDEs and VS Code.
 //
-// Variants: topic 6 starts with a deliberately wrong version ("the last
-// object tested wins"). A piece with variant: 'naive' is used only when
-// the naive version is asked for; variant: 'closest' only when it is not.
-// Pieces without a variant are always used.
+// Variants: some topics have more than one version of the shader, so the
+// image can show one idea at a time. A piece with a variant is used only
+// in that version; pieces without a variant are always used.
+//   topic 6: 'naive' (wrong on purpose: the last object tested wins) or
+//            'closest'
+//   topic 7: 'ambient', 'diffuse' or 'full' (the shading terms so far)
+//   topic 8: 'noOffset' (shadow acne, on purpose) or 'closest'
+// Every other topic uses 'closest'.
 //
 // GLSL comments here stay plain ASCII: some drivers reject other
 // characters even inside comments.
@@ -95,6 +99,25 @@ uniform vec3 uTriB;
 uniform vec3 uTriC;`,
     },
     {
+        id: 'uSun', from: 7, until: 7,
+        // language=GLSL
+        code: /* glsl */ `// The light (set from JavaScript): a directional light, like the sun.
+uniform vec3  uLightDir;    // the unit vector l, pointing TOWARD the light
+uniform float uShininess;   // the highlight's shininess exponent`,
+    },
+    {
+        id: 'uLight', from: 8, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// The light (set from JavaScript): a point light, like a lamp.
+uniform vec3  uLightPos;    // where the light is
+uniform float uShininess;   // the highlight's shininess exponent`,
+    },
+    {
+        id: 'uDepth', from: 9, until: 99,
+        // language=GLSL
+        code: /* glsl */ `uniform int uMaxDepth;      // how many times a ray may bounce`,
+    },
+    {
         id: 'ray', from: 1, until: 99,
         // language=GLSL
         code: /* glsl */ `// A ray: x(t) = origin + t * dir.
@@ -153,6 +176,23 @@ const float T_FAR = 1.0e30;  // tMax with no real limit`,
         id: 'triColor', from: 5, until: 99,
         // language=GLSL
         code: /* glsl */ `const vec3  TRIANGLE_COLOR = vec3(0.35, 0.75, 0.45);`,
+    },
+    {
+        id: 'shadeConsts', from: 7, until: 99,
+        // language=GLSL
+        code: /* glsl */ `const float AMBIENT  = 0.2;  // how much light reaches everything
+const float SPECULAR = 0.5;  // how bright the highlight is`,
+    },
+    {
+        id: 'epsilon', from: 8, until: 99,
+        // language=GLSL
+        code: /* glsl */ `const float EPSILON = 1.0e-3;  // a tiny step off a surface`,
+    },
+    {
+        id: 'mirrorConsts', from: 9, until: 99,
+        // language=GLSL
+        code: /* glsl */ `const float SPHERE_MIRROR = 0.6;  // the sphere reflects 60% of what it sees
+const int   MAX_BOUNCES = 5;      // the loop's fixed limit (uMaxDepth <= 5)`,
     },
     {
         id: 'checker', from: 4, until: 99,
@@ -232,12 +272,34 @@ bool hitTriangle(Ray ray, vec3 A, vec3 B, vec3 C,
 }`,
     },
     {
-        id: 'hitStruct', from: 6, until: 99, variant: 'closest',
+        id: 'hitStruct', from: 6, until: 6, variant: 'closest',
         // language=GLSL
         code: /* glsl */ `// What a ray hit: how far along it, and the color there.
 struct Hit {
     float t;      // the distance along the ray
     vec3 color;   // the color at the hit point
+};`,
+    },
+    {
+        id: 'hitStruct', from: 7, until: 8,
+        // language=GLSL
+        code: /* glsl */ `// What a ray hit: how far along it, the color there, and the normal.
+struct Hit {
+    float t;      // the distance along the ray
+    vec3 color;   // the color at the hit point
+    vec3 normal;  // the unit normal there, facing the ray
+};`,
+    },
+    {
+        id: 'hitStruct', from: 9, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// What a ray hit: how far along it, the color there, the normal, and
+// how much of a mirror the surface is.
+struct Hit {
+    float t;       // the distance along the ray
+    vec3 color;    // the color at the hit point
+    vec3 normal;   // the unit normal there, facing the ray
+    float mirror;  // 0 = not a mirror, 1 = a perfect mirror
 };`,
     },
     {
@@ -262,7 +324,7 @@ vec3 traceScene(Ray ray) {
 }`,
     },
     {
-        id: 'traceScene', from: 6, until: 99, variant: 'closest',
+        id: 'traceScene', from: 6, until: 6, variant: 'closest',
         // language=GLSL
         code: /* glsl */ `// Test every object and keep the closest hit. Each test only accepts
 // hits closer than the closest so far: tMax = best.t.
@@ -286,6 +348,159 @@ bool traceScene(Ray ray, out Hit best) {
         hitAnything = true;
     }
     return hitAnything;
+}`,
+    },
+    {
+        id: 'traceScene', from: 7, until: 8,
+        // language=GLSL
+        code: /* glsl */ `// Test every object and keep the closest hit. Each test only accepts
+// hits closer than the closest so far: tMax = best.t.
+bool traceScene(Ray ray, out Hit best) {
+    best.t = T_FAR;
+    bool hitAnything = false;
+    float t;
+    if (hitSphere(ray, uSphereCenter, uSphereRadius, 0.0, best.t, t)) {
+        best.t = t;
+        best.color = SPHERE_COLOR;
+        best.normal = (rayAt(ray, t) - uSphereCenter) / uSphereRadius;  // |x - c| = r, so unit
+        hitAnything = true;
+    }
+    if (hitPlane(ray, uPlanePoint, uPlaneNormal, 0.0, best.t, t)) {
+        best.t = t;
+        best.color = checker(rayAt(ray, t));
+        best.normal = normalize(uPlaneNormal);
+        hitAnything = true;
+    }
+    if (hitTriangle(ray, uTriA, uTriB, uTriC, 0.0, best.t, t)) {
+        best.t = t;
+        best.color = TRIANGLE_COLOR;
+        best.normal = normalize(cross(uTriB - uTriA, uTriC - uTriA));
+        hitAnything = true;
+    }
+    // Turn the normal to face the ray: toward the side the ray came from.
+    if (hitAnything && dot(best.normal, ray.dir) > 0.0) best.normal = -best.normal;
+    return hitAnything;
+}`,
+    },
+    {
+        id: 'traceScene', from: 9, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// Test every object and keep the closest hit. Each test only accepts
+// hits closer than the closest so far: tMax = best.t.
+bool traceScene(Ray ray, out Hit best) {
+    best.t = T_FAR;
+    bool hitAnything = false;
+    float t;
+    if (hitSphere(ray, uSphereCenter, uSphereRadius, 0.0, best.t, t)) {
+        best.t = t;
+        best.color = SPHERE_COLOR;
+        best.normal = (rayAt(ray, t) - uSphereCenter) / uSphereRadius;  // |x - c| = r, so unit
+        best.mirror = SPHERE_MIRROR;
+        hitAnything = true;
+    }
+    if (hitPlane(ray, uPlanePoint, uPlaneNormal, 0.0, best.t, t)) {
+        best.t = t;
+        best.color = checker(rayAt(ray, t));
+        best.normal = normalize(uPlaneNormal);
+        best.mirror = 0.0;
+        hitAnything = true;
+    }
+    if (hitTriangle(ray, uTriA, uTriB, uTriC, 0.0, best.t, t)) {
+        best.t = t;
+        best.color = TRIANGLE_COLOR;
+        best.normal = normalize(cross(uTriB - uTriA, uTriC - uTriA));
+        best.mirror = 0.0;
+        hitAnything = true;
+    }
+    // Turn the normal to face the ray: toward the side the ray came from.
+    if (hitAnything && dot(best.normal, ray.dir) > 0.0) best.normal = -best.normal;
+    return hitAnything;
+}`,
+    },
+    {
+        id: 'shadowRay', from: 8, until: 99, variant: 'closest',
+        // language=GLSL
+        code: /* glsl */ `// The shadow ray: from the hit point x toward the light. It starts a
+// tiny step off the surface, along n, so it cannot hit the surface it
+// starts on (that would be shadow acne).
+Ray shadowRay(vec3 x, vec3 n, vec3 l) {
+    return Ray(x + EPSILON * n, l);
+}`,
+    },
+    {
+        id: 'shadowRay', from: 8, until: 8, variant: 'noOffset',
+        // language=GLSL
+        code: /* glsl */ `// NO OFFSET, ON PURPOSE: the shadow ray starts exactly at x. Rounding
+// puts x a hair above or below the surface, so about half the shadow
+// rays hit the surface they start on: shadow acne.
+Ray shadowRay(vec3 x, vec3 n, vec3 l) {
+    return Ray(x, l);
+}`,
+    },
+    {
+        id: 'shade', from: 7, until: 7, variant: 'ambient',
+        // language=GLSL
+        code: /* glsl */ `// The color at a hit point. So far: ambient light only.
+vec3 shade(Ray ray, Hit hit) {
+    return AMBIENT * hit.color;
+}`,
+    },
+    {
+        id: 'shade', from: 7, until: 7, variant: 'diffuse',
+        // language=GLSL
+        code: /* glsl */ `// The color at a hit point. So far: ambient + diffuse.
+vec3 shade(Ray ray, Hit hit) {
+    vec3 n = hit.normal;                  // unit, facing the ray
+    vec3 l = uLightDir;                   // unit, toward the light
+    float diffuse = max(dot(n, l), 0.0);  // cos of the angle; 0 if facing away
+    return AMBIENT * hit.color + diffuse * hit.color;
+}`,
+    },
+    {
+        id: 'shade', from: 7, until: 7, variant: 'full',
+        // language=GLSL
+        code: /* glsl */ `// The color at a hit point: ambient + diffuse + specular (Blinn-Phong).
+vec3 shade(Ray ray, Hit hit) {
+    vec3 n = hit.normal;                  // unit, facing the ray
+    vec3 l = uLightDir;                   // unit, toward the light
+    vec3 v = -ray.dir;                    // unit, toward the eye
+    vec3 h = normalize(l + v);            // the half vector, between l and v
+
+    float diffuse = max(dot(n, l), 0.0);  // cos of the angle; 0 if facing away
+    float specular = 0.0;
+    if (diffuse > 0.0) specular = pow(max(dot(n, h), 0.0), uShininess);
+
+    return AMBIENT * hit.color              // ambient
+         + diffuse * hit.color              // diffuse
+         + SPECULAR * specular * vec3(1.0); // specular: the light's color, white
+}`,
+    },
+    {
+        id: 'shade', from: 8, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// The color at a hit point, lit by a point light, with a shadow ray.
+vec3 shade(Ray ray, Hit hit) {
+    vec3 x = rayAt(ray, hit.t);           // the hit point
+    vec3 n = hit.normal;                  // unit, facing the ray
+    vec3 toLight = uLightPos - x;
+    float lightDist = length(toLight);    // how far away the light is
+    vec3 l = toLight / lightDist;         // unit, toward the light (new for each x)
+
+    vec3 ambient = AMBIENT * hit.color;
+    float diffuse = max(dot(n, l), 0.0);
+    if (diffuse == 0.0) return ambient;   // facing away: no shadow ray needed
+
+    // Is anything between x and the light? Only a hit CLOSER than the
+    // light blocks it.
+    Hit blocker;
+    if (traceScene(shadowRay(x, n, l), blocker) && blocker.t < lightDist) {
+        return ambient;                   // in shadow: ambient only
+    }
+
+    vec3 v = -ray.dir;                    // unit, toward the eye
+    vec3 h = normalize(l + v);            // the half vector
+    float specular = pow(max(dot(n, h), 0.0), uShininess);
+    return ambient + diffuse * hit.color + SPECULAR * specular * vec3(1.0);
 }`,
     },
     {
@@ -353,7 +568,7 @@ bool traceScene(Ray ray, out Hit best) {
 }`,
     },
     {
-        id: 'main6', from: 6, until: 99, variant: 'closest',
+        id: 'main6', from: 6, until: 6, variant: 'closest',
         // language=GLSL
         code: /* glsl */ `void main() {
     Ray ray = cameraRay(gl_FragCoord.xy);
@@ -365,6 +580,60 @@ bool traceScene(Ray ray, out Hit best) {
     } else {
         fragColor = vec4(background(ray.dir), 1.0);
     }
+}`,
+    },
+    {
+        id: 'main7', from: 7, until: 8,
+        // language=GLSL
+        code: /* glsl */ `void main() {
+    Ray ray = cameraRay(gl_FragCoord.xy);
+
+    // The closest hit, lit by shade(); or the sky.
+    Hit hit;
+    if (traceScene(ray, hit)) {
+        fragColor = vec4(shade(ray, hit), 1.0);
+    } else {
+        fragColor = vec4(background(ray.dir), 1.0);
+    }
+}`,
+    },
+    {
+        id: 'reflectDir', from: 9, until: 99,
+        // language=GLSL
+        code: /* glsl */ `// The mirror direction: d with its part along n turned around.
+// (GLSL's built-in reflect(d, n) computes the same thing.)
+vec3 reflectDir(vec3 d, vec3 n) {
+    return d - 2.0 * dot(d, n) * n;
+}`,
+    },
+    {
+        id: 'main9', from: 9, until: 99,
+        // language=GLSL
+        code: /* glsl */ `void main() {
+    Ray ray = cameraRay(gl_FragCoord.xy);
+
+    // GLSL has no recursion, so the bounces are a loop. weight is how
+    // much the current ray still counts toward this pixel's color.
+    vec3 color = vec3(0.0);
+    float weight = 1.0;
+    for (int bounce = 0; bounce <= MAX_BOUNCES; bounce++) {
+        Hit hit;
+        if (!traceScene(ray, hit)) {
+            color += weight * background(ray.dir);    // the sky: done
+            break;
+        }
+        // The surface's own light, for the part that is not mirror.
+        color += weight * (1.0 - hit.mirror) * shade(ray, hit);
+
+        // Stop at a surface that is not a mirror, or at the depth limit.
+        if (hit.mirror == 0.0 || bounce == uMaxDepth) break;
+
+        // Follow the reflected ray. What it sees counts mirror times as much.
+        weight *= hit.mirror;
+        vec3 x = rayAt(ray, hit.t);
+        ray = Ray(x + EPSILON * hit.normal, reflectDir(ray.dir, hit.normal));
+    }
+    fragColor = vec4(color, 1.0);
 }`,
     },
 ];

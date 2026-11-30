@@ -83,6 +83,19 @@ const DEFAULT_STATE = {
     triP: [0.8, 0.2],
     // Topic 6: 'naive' (the last object tested wins) or 'closest'.
     variant: 'closest',
+    // Topic 7: which shading terms the shader has so far ('ambient',
+    // 'diffuse' or 'full'), and the directional light: the angle of l
+    // above the horizon, in the plane x = 0 (under 90: from the camera's
+    // side; over 90: from behind the scene).
+    shade: 'full',
+    sunDeg: 55,
+    shininess: 32,
+    // Topics 8-9: the point light, and whether the shadow ray starts a
+    // tiny step off the surface (false shows shadow acne).
+    lightPos: [0, 4.4, -3.6],
+    shadowOffset: true,
+    // Topic 9: how many times a ray may bounce (uMaxDepth).
+    maxDepth: 1,
 };
 // The triangle (shader: uTriA, uTriB, uTriC), counterclockwise as the
 // camera sees it. It is upright at z = -7 and crosses the plane x = 0,
@@ -197,6 +210,117 @@ function traceScene(origin, dir, objects = OBJECT_ORDER) {
     return { cands, closest, last: cands.length ? cands[cands.length - 1] : null, steps };
 }
 
+// The shader's constants (shaders.js), for the shading math below.
+const SPHERE_COLOR = [0.90, 0.35, 0.25];
+const TRIANGLE_COLOR = [0.35, 0.75, 0.45];
+const AMBIENT = 0.2, SPECULAR = 0.5, EPSILON = 1e-3;
+const SPHERE_MIRROR = 0.6, MAX_BOUNCES = 5;
+
+// The ground's checkerboard (shader: checker). GLSL's mod() is never
+// negative, so wrap JavaScript's % the same way.
+function checker(x) {
+    const k = (((Math.floor(x[0]) + Math.floor(x[2])) % 2) + 2) % 2;
+    return k ? [0.35, 0.35, 0.35] : [0.85, 0.85, 0.85];
+}
+// The sky (shader: background).
+function background(dir) {
+    const k = 0.5 * (dir[1] + 1);
+    return [0.85 + (0.35 - 0.85) * k, 0.90 + (0.55 - 0.90) * k, 1.00 + (0.90 - 1.00) * k];
+}
+
+// The closest hit with what shading needs (shader: traceScene, topics
+// 7-9): the point x, the unit normal n turned to face the ray, the
+// color, and the mirror amount. null for a miss.
+function closestHit(origin, dir) {
+    const c = traceScene(origin, dir).closest;
+    if (!c) return null;
+    const x = add(origin, mul(dir, c.t));
+    let n, color, mirror = 0;
+    if (c.name === 'sphere') {
+        n = mul(sub(x, state.sphereC), 1 / state.sphereR);
+        color = SPHERE_COLOR;
+        mirror = SPHERE_MIRROR;
+    } else if (c.name === 'ground') {
+        n = UP;
+        color = checker(x);
+    } else {
+        n = normalize(cross(sub(TRI.B, TRI.A), sub(TRI.C, TRI.A)));
+        color = TRIANGLE_COLOR;
+    }
+    const flipped = dot(n, dir) > 0;
+    if (flipped) n = mul(n, -1);
+    return { name: c.name, t: c.t, x, n, flipped, color, mirror };
+}
+
+// Topic 7's directional light: l, toward the light, in the plane x = 0.
+function sunDir() {
+    const a = state.sunDeg * Math.PI / 180;
+    return [0, Math.sin(a), Math.cos(a)];
+}
+
+// The shading at a hit (shader: shade), with every number the
+// equations show. Topic 7: the sun, and the terms of state.shade.
+// Topics 8-9: the point light and a shadow ray.
+function shadeHit(dir, hit, topic) {
+    const r = { n: hit.n, v: mul(dir, -1) };
+    if (topic <= 7) {
+        r.l = sunDir();
+    } else {
+        const toLight = sub(state.lightPos, hit.x);
+        r.lightDist = len(toLight);
+        r.l = mul(toLight, 1 / r.lightDist);
+    }
+    r.ndotl = dot(r.n, r.l);
+    r.diffuse = Math.max(r.ndotl, 0);
+    r.h = normalize(add(r.l, r.v));
+    r.ndoth = dot(r.n, r.h);
+    r.specular = r.diffuse > 0 ? Math.pow(Math.max(r.ndoth, 0), state.shininess) : 0;
+    r.inShadow = false;
+    r.blocker = null;
+    if (topic >= 8 && r.diffuse > 0) {
+        // The shadow ray (with the offset; JavaScript's doubles are too
+        // precise to show shadow acne, so the diagram always offsets).
+        r.shadowStart = add(hit.x, mul(r.n, EPSILON));
+        const b = traceScene(r.shadowStart, r.l).closest;
+        if (b && b.t < r.lightDist) {
+            r.inShadow = true;
+            r.blocker = { name: b.name, t: b.t, x: add(r.shadowStart, mul(r.l, b.t)) };
+        }
+    }
+    const terms = topic === 7 ? state.shade : 'full';
+    r.ambient = mul(hit.color, AMBIENT);
+    r.color = r.ambient;
+    if (terms !== 'ambient' && r.diffuse > 0 && !r.inShadow) {
+        r.color = add(r.color, mul(hit.color, r.diffuse));
+        if (terms === 'full') r.color = add(r.color, mul([1, 1, 1], SPECULAR * r.specular));
+    }
+    return r;
+}
+
+// One pixel's path through the bounce loop (shader: main in topic 9).
+// Returns each ray of the path, and the final color.
+function tracePath(origin, dir, topic, maxDepth) {
+    const segs = [];
+    let color = [0, 0, 0], weight = 1, o = origin, d = dir;
+    for (let bounce = 0; bounce <= MAX_BOUNCES; bounce++) {
+        const hit = closestHit(o, d);
+        if (!hit) {
+            segs.push({ from: o, dir: d, hit: null, weight });
+            color = add(color, mul(background(d), weight));
+            break;
+        }
+        const sh = shadeHit(d, hit, topic);
+        segs.push({ from: o, dir: d, hit, weight, shade: sh });
+        color = add(color, mul(sh.color, weight * (1 - hit.mirror)));
+        if (hit.mirror === 0 || bounce === maxDepth) break;
+        weight *= hit.mirror;
+        const r = sub(d, mul(hit.n, 2 * dot(d, hit.n)));   // reflectDir
+        o = add(hit.x, mul(hit.n, EPSILON));
+        d = r;
+    }
+    return { segs, color };
+}
+
 // The ray through the middle of image row j (of ROWS), at a = 0.
 function rowRay(cam, j) {
     const b = ((j + 0.5) / ROWS - 0.5) * cam.planeH;
@@ -223,6 +347,7 @@ function computeContext() {
         x: add(state.p, mul(dir, state.t)),
     };
     const cam = cameraFrame();
+    const topic = STEPS[stepIndex].topic;
     const sphere = { c: state.sphereC, r: state.sphereR };
     const rows = [];
     for (let j = 0; j < ROWS; j++) {
@@ -232,6 +357,12 @@ function computeContext() {
         r.planePoint = r.plane.tHit !== null ? add(cam.eye, mul(r.dir, r.plane.tHit)) : null;
         r.tri = hitTriangle(cam.eye, r.dir, 0, Infinity);
         r.scene = traceScene(cam.eye, r.dir);
+        if (topic >= 7) {
+            // Topics 7-9: the closest hit with its normal, and its shading.
+            r.closest = closestHit(cam.eye, r.dir);
+            r.shade = r.closest ? shadeHit(r.dir, r.closest, topic) : null;
+            if (topic >= 9) r.path = tracePath(cam.eye, r.dir, topic, state.maxDepth);
+        }
         rows.push(r);
     }
     const faceX = [state.triP[0], state.triP[1], TRI.A[2]];
@@ -241,6 +372,7 @@ function computeContext() {
         plane: { q: [0, state.planeY, 0], n: UP },
         tri: { ...TRI, n: face.n },
         face,
+        light: { sun: sunDir(), pos: state.lightPos },
     };
 }
 
@@ -264,6 +396,7 @@ function viewBounds(flags, ctx) {
         return { h0: -0.35, h1: 1.45, y0: y - half, y1: y + half };
     }
     if (flags.kind === 'face') return { h0: -3.6, h1: 3.6, y0: -2.9, y1: 3.0 };   // x and y in the triangle's plane
+    if (flags.view === 'lit') return { h0: -1.2, h1: 8.0, y0: -2.4, y1: 4.8 };    // room above for the light
     if (flags.view === 'far') return { h0: -1.2, h1: 8.0, y0: -2.6, y1: 2.8 };    // room for the triangle at z = -7
     if (flags.view === 'wide') return { h0: -3.4, h1: 7.2, y0: -2.6, y1: 2.6 };   // room behind the eye
     return { h0: -1.6, h1: 7.2, y0: -2.6, y1: 2.6 };
@@ -542,11 +675,13 @@ function drawCameraDiagram(f, ctx) {
         }
     }
 
+    if (f.light || f.normals || f.reflect) drawLighting(f, ctx);
+
     dot2(cam.eye, 6, '#fff');
     if (basis.length) label('eye e', cam.eye, '#fff', 0, 20, 'center');   // clear of the arrows
     else label('eye e', cam.eye, '#fff', -10, 14, 'right');
 
-    if (f.select && !f.roots) {   // (with roots shown, the t labels need the room)
+    if (f.select && !f.roots && !f.vectors && !f.reflect) {   // (the t labels / vectors need the room)
         label('row ' + state.row, ctx.sel.s, COLORS.selected, 10, 0);
     }
 }
@@ -629,6 +764,103 @@ function drawSceneRays(f, ctx, order, objects) {
             line(cam.eye, P, COLORS.dim, 1.5, [6, 5]);
             dot2(P, 5, null, COLORS.ground);
             label('t = ' + fmt(r.plane.t) + ' (behind)', P, '#bbb', 0, -14, 'center', '12px system-ui, sans-serif');
+        }
+    }
+}
+
+// Topics 7-9: normals at the hits, the light, the vectors at the
+// selected hit, shadow rays, and the selected ray's bounces.
+function drawLighting(f, ctx) {
+    const cam = ctx.cam, sel = ctx.sel;
+    const LIGHT = '#ffe066';
+    const bold = 'bold 14px system-ui, sans-serif';
+
+    // The light.
+    if (f.light === 'sun') {
+        // Parallel sunlight, coming in along -l.
+        const l = ctx.light.sun;
+        for (let k = 0; k < 5; k++) {
+            const P = [0, 4.2, 0.8 - 1.7 * k];
+            arrow(add(P, mul(l, 0.6)), add(P, mul(l, -0.6)), 'rgba(255, 224, 102, 0.55)', 1.5);
+        }
+        label('sunlight: the same direction everywhere', [0, 3.3, -7.8], LIGHT, 0, 0, 'right');
+    } else if (f.light === 'point') {
+        const L = ctx.light.pos, s = toScreen(L);
+        dc.strokeStyle = LIGHT; dc.lineWidth = 1.5;
+        for (let k = 0; k < 8; k++) {
+            const a = k * Math.PI / 4;
+            dc.beginPath();
+            dc.moveTo(s[0] + 10 * Math.cos(a), s[1] + 10 * Math.sin(a));
+            dc.lineTo(s[0] + 16 * Math.cos(a), s[1] + 16 * Math.sin(a));
+            dc.stroke();
+        }
+        dot2(L, 7, LIGHT);
+        label(Math.abs(L[0]) > 0.01 ? 'light (x = ' + fmt(L[0]) + ', drawn at its y, z)' : 'light', L, LIGHT, 20, -4);
+    }
+
+    // Shadow rays from every hit that faces the light.
+    if (f.shadowRays) {
+        const order = ctx.rows.filter((r) => r.j !== state.row).concat([sel]);
+        for (const r of order) {
+            if (!r.shade || r.shade.diffuse <= 0) continue;
+            const isSel = r.j === state.row;
+            const sh = r.shade;
+            if (sh.inShadow) {
+                line(r.closest.x, sh.blocker.x, COLORS.bad, isSel ? 2.5 : 1.2);
+                const b = toScreen(sh.blocker.x);
+                dc.strokeStyle = COLORS.bad; dc.lineWidth = 2;
+                dc.beginPath();
+                dc.moveTo(b[0] - 5, b[1] - 5); dc.lineTo(b[0] + 5, b[1] + 5);
+                dc.moveTo(b[0] - 5, b[1] + 5); dc.lineTo(b[0] + 5, b[1] - 5);
+                dc.stroke();
+                line(sh.blocker.x, ctx.light.pos, 'rgba(255, 143, 135, 0.35)', 1, [3, 5]);
+            } else {
+                line(r.closest.x, ctx.light.pos, isSel ? LIGHT : 'rgba(255, 224, 102, 0.45)', isSel ? 2.5 : 1.2, [6, 4]);
+            }
+        }
+    }
+
+    // A short normal at every hit; the selected one brighter.
+    if (f.normals) {
+        for (const r of ctx.rows) {
+            if (!r.closest) continue;
+            const isSel = r.j === state.row;
+            arrow(r.closest.x, add(r.closest.x, mul(r.closest.n, isSel ? 0.8 : 0.45)),
+                isSel ? '#fff' : 'rgba(255, 255, 255, 0.45)', isSel ? 2.5 : 1.2);
+        }
+    }
+
+    // The vectors at the selected hit: n, l (and v, h).
+    if (f.vectors && sel.closest) {
+        const x = sel.closest.x, sh = sel.shade, L = 0.9;
+        const vecs = [['n', sh.n, '#fff'], ['l', sh.l, LIGHT]];
+        if (f.vectors === 'h') vecs.push(['v', sh.v, COLORS.w], ['h', sh.h, '#d2a8ff']);
+        for (const [name, vec, color] of vecs) {
+            arrow(x, add(x, mul(vec, L)), color, 2.5);
+            const sd = screenDir(vec);
+            label(name, add(x, mul(vec, L)), color, 10 * sd[0], 10 * sd[1] - 2, 'center', bold);
+        }
+        dot2(x, 5, '#fff');
+    }
+
+    // The selected ray's bounces (topic 9).
+    if (f.reflect && sel.path) {
+        const segs = sel.path.segs;
+        segs.forEach((sg, k) => {
+            if (k === 0) return;   // the first ray is the selected ray itself
+            const end = sg.hit ? sg.hit.x : add(sg.from, mul(sg.dir, 12));
+            arrow(sg.from, end, '#ff9ff3', 2.5);
+            label('bounce ' + k, add(sg.from, mul(sub(end, sg.from), 0.5)), '#ff9ff3', 8, -10);
+            if (sg.hit) dot2(sg.hit.x, 5, HIT_COLORS[sg.hit.name], '#fff');
+        });
+        const first = segs[0];
+        if (first && first.hit && first.hit.mirror > 0 && segs.length === 1) {
+            label('depth limit: no bounce', first.hit.x, '#ff9ff3', 10, 16);
+        }
+        if (first && first.hit && first.hit.mirror > 0) {
+            // n at the first mirror hit.
+            arrow(first.hit.x, add(first.hit.x, mul(first.hit.n, 0.8)), '#fff', 2.5);
+            label('n', add(first.hit.x, mul(first.hit.n, 0.8)), '#fff', 0, -10, 'center', bold);
         }
     }
 }
@@ -1018,6 +1250,7 @@ function handleAt(sx, sy, ctx) {
         if (near(add(ctx.ray1.p, ctx.ray1.dir), 12)) return 'tip';
         if (near(ctx.ray1.p, 12)) return 'p';
     }
+    if (f.dragLight && near(ctx.light.pos, 16)) return 'light';
     if (f.dragSphere && near(ctx.sphere.c, ctx.sphere.r * view.scale + 3)) return 'sphere';
     if (f.kind === 'face' && !f.edges0) return 'facePoint';   // anywhere: drag or click moves x
     return null;
@@ -1083,6 +1316,9 @@ diagram.addEventListener('pointermove', (ev) => {
         state.d = d;
     } else if (press.what === 'sphere') {
         state.sphereC = [0, clampY(P[1]), -clampH(-P[2])];
+    } else if (press.what === 'light') {
+        // The light keeps its x; drag moves its y and z.
+        state.lightPos = [state.lightPos[0], Math.max(-0.5, Math.min(4.5, P[1])), -clampH(-P[2])];
     }
     redraw();
 });
@@ -1125,9 +1361,13 @@ const gl = imageCanvas.getContext('webgl2');
 const vao = gl ? gl.createVertexArray() : null;   // empty: no attributes
 const programs = {};                               // by "topic:variant"
 
-// Topic 6 has two versions of the shader (see shaders.js); every other
-// topic uses the normal one.
-const variantFor = (topic) => (topic === 6 ? state.variant : 'closest');
+// Which version of a topic's shader to use (see the top of shaders.js).
+function variantFor(topic) {
+    if (topic === 6) return state.variant;
+    if (topic === 7) return state.shade;
+    if (topic === 8) return state.shadowOffset ? 'closest' : 'noOffset';
+    return 'closest';
+}
 
 function compileShader(type, source) {
     const sh = gl.createShader(type);
@@ -1151,7 +1391,8 @@ function programFor(topic) {
         if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog));
         const loc = {};
         for (const name of ['uResolution', 'uEye', 'uTarget', 'uFovY', 'uSphereCenter', 'uSphereRadius',
-            'uPlanePoint', 'uPlaneNormal', 'uTriA', 'uTriB', 'uTriC']) {
+            'uPlanePoint', 'uPlaneNormal', 'uTriA', 'uTriB', 'uTriC',
+            'uLightDir', 'uLightPos', 'uShininess', 'uMaxDepth']) {
             loc[name] = gl.getUniformLocation(prog, name);   // null if this topic does not use it
         }
         programs[key] = { prog, loc };
@@ -1160,6 +1401,26 @@ function programFor(topic) {
         programs[key] = { error: err.message };
     }
     return programs[key];
+}
+
+// Every uniform the shaders use. A topic's shader may not have all of
+// them; setting a missing one (location null) does nothing.
+function setUniforms(p, ctx, W, H) {
+    gl.uniform2f(p.loc.uResolution, W, H);
+    gl.uniform3fv(p.loc.uEye, ctx.cam.eye);
+    gl.uniform3fv(p.loc.uTarget, ctx.cam.target);
+    gl.uniform1f(p.loc.uFovY, ctx.cam.fovDeg * Math.PI / 180);
+    gl.uniform3fv(p.loc.uSphereCenter, ctx.sphere.c);
+    gl.uniform1f(p.loc.uSphereRadius, ctx.sphere.r);
+    gl.uniform3fv(p.loc.uPlanePoint, ctx.plane.q);
+    gl.uniform3fv(p.loc.uPlaneNormal, ctx.plane.n);
+    gl.uniform3fv(p.loc.uTriA, TRI.A);
+    gl.uniform3fv(p.loc.uTriB, TRI.B);
+    gl.uniform3fv(p.loc.uTriC, TRI.C);
+    gl.uniform3fv(p.loc.uLightDir, ctx.light.sun);
+    gl.uniform3fv(p.loc.uLightPos, ctx.light.pos);
+    gl.uniform1f(p.loc.uShininess, state.shininess);
+    gl.uniform1i(p.loc.uMaxDepth, state.maxDepth);
 }
 
 function showPlaceholder(html) {
@@ -1183,17 +1444,7 @@ function drawImage(ctx) {
     }
     gl.viewport(0, 0, W, H);
     gl.useProgram(p.prog);
-    gl.uniform2f(p.loc.uResolution, W, H);
-    gl.uniform3fv(p.loc.uEye, ctx.cam.eye);
-    gl.uniform3fv(p.loc.uTarget, ctx.cam.target);
-    gl.uniform1f(p.loc.uFovY, ctx.cam.fovDeg * Math.PI / 180);
-    gl.uniform3fv(p.loc.uSphereCenter, ctx.sphere.c);
-    gl.uniform1f(p.loc.uSphereRadius, ctx.sphere.r);
-    gl.uniform3fv(p.loc.uPlanePoint, ctx.plane.q);
-    gl.uniform3fv(p.loc.uPlaneNormal, ctx.plane.n);
-    gl.uniform3fv(p.loc.uTriA, TRI.A);
-    gl.uniform3fv(p.loc.uTriB, TRI.B);
-    gl.uniform3fv(p.loc.uTriC, TRI.C);
+    setUniforms(p, ctx, W, H);
     gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
@@ -1255,7 +1506,7 @@ let codeFile = 'frag';
 
 const GLSL_KEYWORDS = new Set(['void', 'if', 'else', 'return', 'for', 'while', 'break', 'continue',
     'struct', 'uniform', 'in', 'out', 'inout', 'const', 'precision', 'highp', 'mediump', 'lowp', 'true', 'false']);
-const GLSL_TYPES = new Set(['float', 'int', 'bool', 'vec2', 'vec3', 'vec4', 'mat3', 'mat4', 'Ray']);
+const GLSL_TYPES = new Set(['float', 'int', 'bool', 'vec2', 'vec3', 'vec4', 'mat3', 'mat4', 'Ray', 'Hit']);
 const GLSL_BUILTINS = new Set(['dot', 'cross', 'normalize', 'length', 'sqrt', 'tan', 'mix', 'max', 'min',
     'clamp', 'pow', 'reflect', 'abs', 'gl_FragCoord', 'gl_Position', 'gl_VertexID']);
 
@@ -1381,6 +1632,11 @@ const CONTROL_DEFS = {
     fov:    { label: 'field of view θ', min: 15, max: 100, step: 1, key: 'fovDeg', show: (v) => v + '°' },
     radius: { label: 'sphere radius <i>r</i>', min: 0.2, max: 2, step: 0.05, key: 'sphereR', show: (v) => fmt(v) },
     planeY: { label: 'ground height', min: -2, max: -0.9, step: 0.05, key: 'planeY', show: (v) => fmt(v) },
+    sun:    { label: 'sun angle (above the horizon)', min: 10, max: 170, step: 1, key: 'sunDeg', show: (v) => v + '°' },
+    shininess: { label: 'shininess', min: 2, max: 200, step: 1, key: 'shininess', show: (v) => String(v) },
+    lightX: { label: 'light <i>x</i> (out of the side view)', min: -3, max: 3, step: 0.1,
+              get: () => state.lightPos[0], set: (v) => { state.lightPos = [v, state.lightPos[1], state.lightPos[2]]; }, show: (v) => fmt(v, 1) },
+    depth:  { label: 'max depth (bounces)', min: 0, max: 5, step: 1, key: 'maxDepth', show: (v) => String(v) },
 };
 
 function renderControls() {
@@ -1392,13 +1648,16 @@ function renderControls() {
         row.className = 'row';
         if (CONTROL_DEFS[name]) {
             const def = CONTROL_DEFS[name];
+            // Most controls are one state value (key); some use get / set.
+            const get = def.get || (() => state[def.key]);
+            const set = def.set || ((v) => { state[def.key] = v; });
             row.innerHTML = `<label class="name">${def.label}</label>` +
-                `<input type="range" min="${def.min}" max="${def.max}" step="${def.step}" value="${state[def.key]}">` +
-                `<span class="val">${def.show(state[def.key])}</span>`;
+                `<input type="range" min="${def.min}" max="${def.max}" step="${def.step}" value="${get()}">` +
+                `<span class="val">${def.show(get())}</span>`;
             const input = row.querySelector('input'), val = row.querySelector('.val');
             input.addEventListener('input', () => {
-                state[def.key] = Number(input.value);
-                val.textContent = def.show(state[def.key]);
+                set(Number(input.value));
+                val.textContent = def.show(get());
                 redraw();
             });
         } else if (name === 'unitD') {
@@ -1410,6 +1669,13 @@ function renderControls() {
             row.querySelectorAll('button').forEach((b) => {
                 if (b.dataset.v === state.variant) b.classList.add('current');
                 b.addEventListener('click', () => { state.variant = b.dataset.v; renderControls(); renderCode(); redraw(); });
+            });
+        } else if (name === 'offset') {
+            row.innerHTML = `<label class="name">shadow ray start</label><span class="presets">` +
+                `<button data-v="off">Exactly at x (no offset)</button><button data-v="on">x + EPSILON n</button></span>`;
+            row.querySelectorAll('button').forEach((b) => {
+                if ((b.dataset.v === 'on') === state.shadowOffset) b.classList.add('current');
+                b.addEventListener('click', () => { state.shadowOffset = b.dataset.v === 'on'; renderControls(); renderCode(); redraw(); });
             });
         } else if (name === 'res') {
             row.innerHTML = `<label class="name">image size</label><select>` +
@@ -1534,6 +1800,10 @@ function renderNotes() {
         if (f.hits === 'count') d += ' Solid: the ray hits the sphere (dots at the hits in front of the eye). Dashed: it misses.';
         if (f.hits === 'first') d += ' Each ray stops at its first hit.';
         if (f.dragSphere) d += ' Drag the sphere.';
+        if (f.normals) d += ' White arrows: the normal at each hit.';
+        if (f.shadowRays) d += ' Dashed yellow: a shadow ray that reaches the light. Red, ending in ✗: one that is blocked. (Hits facing away from the light send none.)';
+        if (f.dragLight) d += ' Drag the light.';
+        if (f.reflect) d += ' Pink: the selected ray’s bounces.';
         if (canSelectRows()) d += ' Click a ray to select its row.';
         if (STEPS[stepIndex].image && STEPS[stepIndex].image.pickPixel) d += ' The highlighted ray is the picked pixel’s row (seen from the side, every pixel in a row lines up).';
     }
@@ -1547,6 +1817,15 @@ function renderNotes() {
     if (step.topic === 6) n = state.variant === 'naive'
         ? '<b>Wrong on purpose:</b> each pixel shows the object tested last.'
         : 'Each pixel shows the closest object its ray hits.';
+    if (step.topic === 7) n = {
+        ambient: 'Ambient light only: every surface gets the same, small amount of light.',
+        diffuse: 'Ambient + diffuse: surfaces facing the light are brighter.',
+        full: 'Ambient + diffuse + specular (Blinn–Phong), with a directional light.',
+    }[state.shade];
+    if (step.topic === 8) n = state.shadowOffset
+        ? 'A point light, with a shadow ray for every hit.'
+        : '<b>Wrong on purpose:</b> the shadow rays start exactly on the surface.';
+    if (step.topic === 9) n = `Reflection, with at most ${state.maxDepth} bounce${state.maxDepth === 1 ? '' : 's'}.`;
     if (step.topic >= 2) {
         const [W, H] = imageSize();
         n += ` The image is ${W} × ${H} pixels, so the shader traces ${(W * H).toLocaleString('en-US')} rays.`;
@@ -1676,26 +1955,16 @@ function renderThumbnail(W, H) {
     const out = document.createElement('canvas');
     out.width = W; out.height = H;
     if (!gl) return out;
-    const savedVariant = state.variant;
-    state.variant = 'closest';
+    const saved = { variant: state.variant, shadowOffset: state.shadowOffset, shade: state.shade };
+    Object.assign(state, { variant: 'closest', shadowOffset: true, shade: 'full' });
     const p = programFor(LAST_TOPIC);
-    state.variant = savedVariant;
+    Object.assign(state, saved);
     if (p.error) return out;
     const ctx = computeContext();
     imageCanvas.width = W; imageCanvas.height = H;
     gl.viewport(0, 0, W, H);
     gl.useProgram(p.prog);
-    gl.uniform2f(p.loc.uResolution, W, H);
-    gl.uniform3fv(p.loc.uEye, ctx.cam.eye);
-    gl.uniform3fv(p.loc.uTarget, ctx.cam.target);
-    gl.uniform1f(p.loc.uFovY, ctx.cam.fovDeg * Math.PI / 180);
-    gl.uniform3fv(p.loc.uSphereCenter, ctx.sphere.c);
-    gl.uniform1f(p.loc.uSphereRadius, ctx.sphere.r);
-    gl.uniform3fv(p.loc.uPlanePoint, ctx.plane.q);
-    gl.uniform3fv(p.loc.uPlaneNormal, ctx.plane.n);
-    gl.uniform3fv(p.loc.uTriA, TRI.A);
-    gl.uniform3fv(p.loc.uTriB, TRI.B);
-    gl.uniform3fv(p.loc.uTriC, TRI.C);
+    setUniforms(p, ctx, W, H);
     gl.bindVertexArray(vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
     out.getContext('2d').drawImage(imageCanvas, 0, 0);

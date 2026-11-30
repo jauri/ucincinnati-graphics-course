@@ -32,20 +32,31 @@ there.**
 6. Closest hit (4 steps): starts with a deliberately wrong shader ("the
    last object tested wins", a toggle), then tMax = best.t, the Hit
    struct, the whole scene.
+7. Shading (5 steps): the normal at the hit (flipped to face the ray);
+   then shade() one term at a time, each its own shader version:
+   ambient, + diffuse max(n·l, 0) with a directional light (sun angle
+   slider), + Blinn–Phong specular (shininess slider); the shaded scene
+   (no shadows yet).
+8. Shadow rays (4 steps): a point light (l and lightDist per hit; drag
+   the light, x slider); the shadow ray (blocker.t < lightDist); shadow
+   acne (a toggle between the no-offset and x + EPSILON n versions); the
+   scene with shadows.
+9. Reflection (4 steps): r = d − 2(d·n)n (only the sphere is a mirror,
+   0.6); the recursive definition; GLSL has no recursion, so main() is a
+   loop with a weight; the depth slider (why 1 and 5 look the same: a
+   convex mirror never sees itself). Refraction is an extension.
 Completed: a final page that unlocks when every check is answered right
 (retries allowed). Students type their name and download a PNG with the
 date, topics, first-try score and a render of their scene.
-7. Shading (planned, phase 3): normal, ambient + diffuse + Blinn-Phong.
-8. Shadow rays (planned, phase 3): epsilon offset, shadow acne toggle.
-9. Reflection (planned, phase 3): r = d − 2(d·n)n, bounce loop, depth
-   slider. Reflection only; refraction is an extension.
 
 ## Files
 - `index.html`: the layout (code | explanation | pictures; stacks on
   narrower screens) and all CSS.
 - `shaders.js`: the vertex shader, and the fragment shader as pieces,
-  each with a topic range [from, until] and, in topic 6, a variant
-  ('naive' or 'closest'). `buildFragmentShader(topic, variant)` joins the
+  each with a topic range [from, until] and, in topics 6-8, a variant
+  (listed at the top of the file; `variantFor` in index.js picks it).
+  Some ids have several pieces with different ranges (`hitStruct`,
+  `traceScene`, `shade`, `shadowRay`): only one is in any topic. `buildFragmentShader(topic, variant)` joins the
   pieces for one topic.
 - `stages.js`: all content: `TOPICS`, `STEPS` (text, equations, live
   equations, code highlights, diagram flags, controls, presets, checks).
@@ -74,7 +85,14 @@ date, topics, first-try score and a render of their scene.
   renaming a step's title drops saved answers for it.
 - The scene: sphere (0, 0, −4) r 1, ground y = −1 (slider), triangle
   A (−2.5, −1, −7), B (2.5, −1, −7), C (0, 2.2, −7) (`TRI`). Everything
-  crosses x = 0 so the side view can show it.
+  crosses x = 0 so the side view can show it. Topic 7's sun direction
+  stays in the plane x = 0; the point light starts at (0, 4.4, −3.6) and
+  its x slider moves it out of the side view (the diagram then draws it
+  at its y, z and says so).
+- The shading constants (AMBIENT, SPECULAR, EPSILON, SPHERE_MIRROR,
+  colors) are in both shaders.js and index.js section 3: keep them equal.
+- The diagram's shadow rays always use the offset: JavaScript's doubles
+  do not show shadow acne. Only the image shows it.
 - From 2.6 on, topic 2's text and equations use the code's names
   (`planeW`, `uResolution.x`, `pixel.x`, …, via `C()` in stages.js), not
   separate math symbols. Highlights can mark one expression in a line
@@ -85,5 +103,5 @@ date, topics, first-try score and a render of their scene.
 ## Open issues
 - Not yet tried by a person: dragging p, d, the sphere and the triangle
   point by hand; clicking pixels in the image; downloading the PNG.
-- Phase 3 (topics 7–9) not built. When it is, the completion page moves
-  after topic 9 by itself (it uses the last topic with steps).
+- Phase 3 (topics 7–9) built 2026-11-30, not yet reviewed by the
+  instructor. Dragging the light by hand not tried.

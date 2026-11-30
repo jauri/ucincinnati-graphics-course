@@ -29,7 +29,8 @@
 //   numberLine  { from, to }: show the number lines 0..to (pixel, fraction,
 //               centered, on the plane), with rows from..to bright
 //   controls    which controls to show: 't', 'unitD', 'eyeY', 'fov',
-//               'res', 'radius'
+//               'res', 'radius', 'planeY', 'variant', 'sun', 'shininess',
+//               'lightX', 'offset', 'depth'
 //   preset      state values set every time the step is opened
 //   presets     buttons that set state values: [{ label, set: {...} }]
 //   checks      questions (see "checks" below)
@@ -47,6 +48,10 @@
 // sphere, hits ('first': rays stop at their hit; 'count': rays are
 // colored by hit or miss), roots (t1 and t2 on the selected ray),
 // dragSphere.
+// Topics 7-9 (also kind 'camera'): view 'lit' (room above for the
+// light), normals (the normal at every hit), light ('sun' or 'point'),
+// vectors (n and l at the selected hit; 'h' adds v and h), shadowRays,
+// dragLight, reflect (the selected ray's bounces).
 //
 // Checks. No typed answers: every check is a click or a choice.
 //   { type: 'choice', prompt, options: [ { text, correct, why } ] }
@@ -68,6 +73,11 @@
 //   ctx.pix    the picked pixel: { col, row, pixel, frac, a, b, s, dir }
 //              (pixel = gl_FragCoord.xy, frac = pixel / uResolution)
 //   ctx.sphere { c, r }
+//   ctx.light  { sun: l of topic 7's directional light, pos: the point light }
+//   Topics 7-9 add to each row: closest = { name, t, x, n, flipped,
+//   color, mirror } (null for a miss); shade = { n, l, v, h, ndotl,
+//   diffuse, ndoth, specular, lightDist, inShadow, blocker, color };
+//   topic 9: path = { segs: [{ from, dir, hit, weight, shade }], color }.
 // Vectors are arrays [x, y, z].
 
 
@@ -1433,6 +1443,666 @@ Everything is still one flat color per object; topic 7 adds light.</p>`,
                     { text: 'It sorts the objects from back to front', correct: false, why: 'The order of the tests does not matter any more (previous step).' },
                     { text: 'It also uses a depth buffer', correct: false, why: 'The shader writes only fragColor; nothing reads or writes depth.' },
                 ],
+            },
+        ],
+    },
+
+    // ================= Topic 7: shading =================
+    {
+        topic: 7,
+        title: 'The normal at the hit point',
+        text: `
+<p>So far every object has one flat color. Real surfaces are brighter
+where they face the light. To know which way a surface faces at the hit
+point ${V('x')}, we need its <b>unit normal</b> ${V('n')}.</p>
+<p>Each object computes its own, in <code>traceScene</code>:</p>
+<ul>
+<li><b>Sphere:</b> (${V('x')} − ${V('c')}) / <i>r</i>, straight out from the
+center. It is already unit length, because ${V('x')} is on the sphere, so
+|${V('x')} − ${V('c')}| = <i>r</i>. Dividing by <i>r</i> is cheaper than
+<code>normalize</code>.</li>
+<li><b>Ground:</b> the plane's normal, the same everywhere.</li>
+<li><b>Triangle:</b> the cross product from topic 5, normalized.</li>
+</ul>
+<p>Last, ${V('n')} is turned to face the ray: if ${V('n')} · ${V('d')}
+&gt; 0, the normal points away from the side the ray came from, so it is
+flipped. Shading is about the side the eye sees.</p>
+<p>The image already shows where this topic is going. The next steps
+build it one term at a time.</p>`,
+        eq: [
+            `sphere: ${V('n')} = (${V('x')} − ${V('c')}) / <i>r</i> &nbsp; · &nbsp; ground: ${V('n')} = (0, 1, 0) &nbsp; · &nbsp; triangle: ${V('n')} = normalize((${V('B')} − ${V('A')}) × (${V('C')} − ${V('A')}))`,
+            `if ${V('n')} · ${V('d')} &gt; 0: ${V('n')} = −${V('n')}`,
+        ],
+        live: (ctx) => {
+            const h = ctx.sel.closest;
+            if (!h) return [`row ${ctx.sel.j}: misses everything, so no normal`];
+            return [
+                `row ${ctx.sel.j}: hits the ${h.name} at ${V('x')} = ${fv(h.x)}`,
+                `${V('n')} = ${fv(h.n)}${h.flipped ? ' (flipped to face the ray)' : ''}, &nbsp; |${V('n')}| = ${fmt(len(h.n))}`,
+            ];
+        },
+        code: { file: 'frag', highlight: [
+            { piece: 'hitStruct', from: 'vec3 normal', to: 'vec3 normal' },
+            { piece: 'traceScene', from: 'best.normal = (rayAt', to: 'best.normal = (rayAt' },
+            { piece: 'traceScene', from: 'best.normal = normalize(uPlaneNormal)', to: 'best.normal = normalize(uPlaneNormal)' },
+            { piece: 'traceScene', from: 'best.normal = normalize(cross', to: 'best.normal = normalize(cross' },
+            { piece: 'traceScene', from: 'if (hitAnything && dot', to: 'if (hitAnything && dot' },
+        ] },
+        diagram: { kind: 'camera', view: 'far', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', normals: true },
+        image: { rowBand: true },
+        controls: ['radius'],
+        preset: { shade: 'full', res: 'full' },
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click a ray whose hit point has a normal pointing straight up.',
+                test: (j, ctx) => !!(ctx.rows[j].closest && ctx.rows[j].closest.name === 'ground'),
+                right: 'Yes: it hits the ground, whose normal is (0, 1, 0) everywhere.',
+                wrong: 'Look at the white arrow at that ray’s hit: it does not point straight up.',
+            },
+            {
+                type: 'choice',
+                prompt: 'Why is (<b>x</b> − <b>c</b>) / <i>r</i> already unit length?',
+                options: [
+                    { text: '<b>x</b> is on the sphere, so its distance from <b>c</b> is <i>r</i>', correct: true, why: 'Yes: |x − c| = r, so dividing by r gives length 1.' },
+                    { text: 'Every normal is unit length', correct: false, why: 'Not by itself: the triangle’s cross product is not, which is why the code normalizes it.' },
+                    { text: 'Because the sphere’s radius is 1', correct: false, why: 'It works for any radius: try the slider and watch |n|.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 7,
+        title: 'Ambient light',
+        text: `
+<p>We build <code>shade()</code>, the function that turns a hit into a
+color, one term at a time. The image always shows the code as it is.</p>
+<p>The first term is <b>ambient</b> light: a small, constant fraction of
+the object's color, everywhere. It stands in for light that bounces
+around the room and reaches every surface a little.</p>
+<p>Look at the image: the sphere is a flat disk. Nothing in the
+ambient term depends on ${V('n')}, so nothing shows the shape.</p>`,
+        eq: [`color = ${C('AMBIENT')} · ${C('hit.color')}, &nbsp; ${C('AMBIENT')} = 0.2`],
+        live: (ctx) => {
+            const h = ctx.sel.closest;
+            if (!h) return [`row ${ctx.sel.j}: misses → the sky`];
+            return [`row ${ctx.sel.j}: ${C('hit.color')} = ${fv(h.color)} → color = ${fv(ctx.sel.shade.color)}`];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'shadeConsts', from: 'AMBIENT', to: 'AMBIENT' }, { piece: 'shade' }, { piece: 'main7', from: 'shade(ray, hit)', to: 'shade(ray, hit)' }] },
+        diagram: { kind: 'camera', view: 'far', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', normals: true },
+        image: { rowBand: true },
+        controls: [],
+        preset: { shade: 'ambient' },
+        checks: [{
+            type: 'choice',
+            prompt: 'With ambient light only, why does the sphere look like a flat disk?',
+            options: [
+                { text: 'Every point gets the same color: the ambient term does not use the normal', correct: true, why: 'Yes. Shape shows when brightness changes with the direction the surface faces.' },
+                { text: 'The normals are wrong', correct: false, why: 'The normals are fine (white arrows); this term just does not use them.' },
+                { text: 'AMBIENT is too small', correct: false, why: 'A larger AMBIENT gives a brighter disk, but still a flat one.' },
+            ],
+        }],
+    },
+    {
+        topic: 7,
+        title: 'Diffuse: facing the light',
+        text: `
+<p>First, a light. Here it is <b>directional</b>, like the sun: so far
+away that its light comes from the same direction everywhere. The unit
+vector ${V('l')} points <em>toward</em> the light, and is the same for
+every hit point.</p>
+<p><b>Diffuse</b> light (Lambert's law): a surface facing the light gets
+all of it; a surface at an angle θ gets cos θ of it, because the same
+light is spread over more area. For unit vectors, cos θ = ${V('n')} ·
+${V('l')}.</p>
+<p>A surface facing away (${V('n')} · ${V('l')} &lt; 0) gets none:
+<code>max(…, 0.0)</code> keeps the negative value from <em>removing</em>
+light.</p>
+<p>Turn the sun with the slider and watch the sphere.</p>`,
+        eq: [
+            `diffuse = max(${V('n')} · ${V('l')}, 0)`,
+            `color = ${C('AMBIENT')} · ${C('hit.color')} + diffuse · ${C('hit.color')}`,
+        ],
+        live: (ctx) => {
+            const h = ctx.sel.closest, sh = ctx.sel.shade;
+            if (!h) return [`row ${ctx.sel.j}: misses → the sky`];
+            return [
+                `row ${ctx.sel.j} (${h.name}): ${V('n')} = ${fv(sh.n)}, &nbsp; ${V('l')} = ${fv(sh.l)}`,
+                `${V('n')} · ${V('l')} = ${fmt(sh.ndotl)} → diffuse = ${fmt(sh.diffuse)} → color = ${fv(sh.color)}`,
+            ];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'uSun', from: 'uLightDir', to: 'uLightDir' }, { piece: 'shade' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'sun', vectors: true },
+        image: { rowBand: true },
+        controls: ['sun'],
+        preset: { shade: 'diffuse' },
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click the ray whose hit point gets the <em>most</em> diffuse light.',
+                test: (j, ctx) => {
+                    const vals = ctx.rows.map((r) => (r.shade ? r.shade.diffuse : -1));
+                    return vals[j] >= 0 && vals[j] >= Math.max(...vals) - 1e-9;
+                },
+                right: 'Yes: there n points closest to l, so n · l is the largest.',
+                wrong: 'Not the largest n · l. Look for the hit whose normal (white) points most nearly along l (yellow).',
+            },
+            {
+                type: 'choice',
+                prompt: 'Why must <b>n</b> and <b>l</b> both be unit length here?',
+                options: [
+                    { text: 'Only then is n · l the cosine of the angle between them', correct: true, why: 'Yes: n · l = |n| |l| cos θ, which is cos θ only when both lengths are 1.' },
+                    { text: 'dot() only works on unit vectors', correct: false, why: 'It works on any vectors; but then the result is not just cos θ.' },
+                    { text: 'They do not need to be', correct: false, why: 'A normal of length 2 would make that point twice as bright.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 7,
+        title: 'Specular: the highlight (Blinn–Phong)',
+        text: `
+<p>Shiny surfaces also have a <b>highlight</b>: a bright spot where the
+light would reflect toward the eye. Blinn–Phong finds it with two more
+unit vectors:</p>
+<ul>
+<li>${V('v')} = −${V('d')}: from the hit point toward the eye.</li>
+<li>${V('h')} = normalize(${V('l')} + ${V('v')}): the <b>half vector</b>,
+halfway between ${V('l')} and ${V('v')}.</li>
+</ul>
+<p>When ${V('n')} lines up with ${V('h')}, the surface is turned just
+right to mirror the light into the eye. (${V('n')} · ${V('h')})<sup><i>s</i></sup>
+is 1 there and drops off around it; a larger shininess <i>s</i> makes it
+drop faster, so the highlight is smaller and sharper.</p>
+<p>The highlight uses the light's color (white), not the object's: that
+gives the plastic look.</p>`,
+        eq: [
+            `${V('v')} = −${V('d')}, &nbsp; ${V('h')} = normalize(${V('l')} + ${V('v')})`,
+            `specular = (max(${V('n')} · ${V('h')}, 0))<sup><i>s</i></sup> (0 if diffuse = 0)`,
+            `color = ${C('AMBIENT')} · ${C('hit.color')} + diffuse · ${C('hit.color')} + ${C('SPECULAR')} · specular · white`,
+        ],
+        live: (ctx) => {
+            const h = ctx.sel.closest, sh = ctx.sel.shade;
+            if (!h) return [`row ${ctx.sel.j}: misses → the sky`];
+            return [
+                `row ${ctx.sel.j} (${h.name}): ${V('h')} = ${fv(sh.h)}, &nbsp; ${V('n')} · ${V('h')} = ${fmt(sh.ndoth, 3)}`,
+                `specular = ${fmt(Math.max(sh.ndoth, 0), 3)}<sup>${state.shininess}</sup> = ${fmt(sh.specular, 3)}`,
+            ];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'shade', from: 'vec3 v = -ray.dir', to: 'vec3 h = normalize' }, { piece: 'shade', from: 'float specular', to: 'vec3(1.0)' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'sun', vectors: 'h' },
+        image: { rowBand: true },
+        controls: ['shininess', 'sun'],
+        preset: { shade: 'full' },
+        checks: [
+            {
+                type: 'choice',
+                prompt: 'You raise the shininess from 10 to 100. What happens to the highlight?',
+                options: [
+                    { text: 'It gets smaller and sharper', correct: true, why: 'Yes: a number below 1 to a higher power drops toward 0 faster, so only points with n very close to h stay bright.' },
+                    { text: 'It gets bigger', correct: false, why: 'Try the slider: (n · h) is at most 1, and higher powers of it are smaller.' },
+                    { text: 'It gets brighter in the middle', correct: false, why: 'At the center n · h = 1, and 1 to any power is 1: the peak stays the same.' },
+                ],
+            },
+            {
+                type: 'choice',
+                prompt: 'Why is the highlight on the red sphere white?',
+                options: [
+                    { text: 'The specular term uses the light’s color, vec3(1.0), not hit.color', correct: true, why: 'Yes. Metals would tint it with their own color; plastic-like surfaces do not.' },
+                    { text: 'The color is too bright and gets clipped', correct: false, why: 'Some clipping happens, but the term itself is white.' },
+                    { text: 'Because of the ambient term', correct: false, why: 'Ambient is a fraction of the red color; it cannot add white.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 7,
+        title: 'The shaded scene',
+        text: `
+<p>That is the whole <code>shade()</code> for now: ambient + diffuse +
+specular. <code>main()</code> calls it for the closest hit of each
+pixel's ray.</p>
+<p>The scene finally looks 3D. But move the sun and look under the
+sphere: there is no shadow. <code>shade()</code> only looks at
+${V('n')}, ${V('l')} and ${V('v')} at the hit point. It never asks
+whether something is <em>between</em> the point and the light.
+That is topic 8.</p>`,
+        eq: [`color = ${C('AMBIENT')} · <i>c</i> + max(${V('n')} · ${V('l')}, 0) · <i>c</i> + ${C('SPECULAR')} · (${V('n')} · ${V('h')})<sup><i>s</i></sup>`],
+        live: (ctx) => {
+            const h = ctx.sel.closest, sh = ctx.sel.shade;
+            if (!h) return [`row ${ctx.sel.j}: misses → the sky`];
+            return [`row ${ctx.sel.j} (${h.name}): diffuse = ${fmt(sh.diffuse)}, specular = ${fmt(sh.specular, 3)} → color = ${fv(sh.color)}`];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'shade' }, { piece: 'main7' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'sun', normals: true, dragSphere: true },
+        image: { rowBand: true },
+        controls: ['sun', 'shininess', 'radius', 'eyeY', 'res'],
+        preset: { shade: 'full' },
+        checks: [
+            {
+                type: 'choice',
+                prompt: 'Turn the sun past 90°, so the light comes from behind the scene. Why does the triangle go dark?',
+                options: [
+                    { text: 'Its normal faces the camera, so n · l &lt; 0 and diffuse is 0', correct: true, why: 'Yes: only the ambient term is left. The light shines on its back.' },
+                    { text: 'The sphere blocks the light', correct: false, why: 'Nothing blocks light yet: there are no shadows in this shader.' },
+                    { text: 'The normal was flipped', correct: false, why: 'The normal still faces the ray (the camera); it is the light that moved behind.' },
+                ],
+            },
+            {
+                type: 'choice',
+                prompt: 'Why is there no shadow under the sphere?',
+                options: [
+                    { text: 'shade() never checks whether something is between the hit point and the light', correct: true, why: 'Yes. Topic 8 adds that check: a shadow ray.' },
+                    { text: 'The ground’s normal is wrong', correct: false, why: 'It is (0, 1, 0), which is right.' },
+                    { text: 'Directional lights cannot make shadows', correct: false, why: 'They can (the sun does). This shader just does not test for them.' },
+                ],
+            },
+        ],
+    },
+
+    // ================= Topic 8: shadow rays =================
+    {
+        topic: 8,
+        title: 'A point light',
+        text: `
+<p>For shadows we change the light: from a sun to a <b>point light</b>, like
+a lamp at the position <code>uLightPos</code>.</p>
+<p>Now ${V('l')} is different at every hit point: it points from
+${V('x')} toward the light, so the code computes it for each
+${V('x')}. It also keeps <code>lightDist</code>, the distance to the
+light: the next step needs it.</p>
+<p>(A directional light is a point light that is infinitely far away:
+then every ${V('l')} is the same.)</p>
+<p>Drag the light, or move it out of the side view with the slider. The
+image already has shadows; the next step explains them.</p>`,
+        eq: [
+            `${C('toLight')} = ${C('uLightPos')} − ${V('x')}, &nbsp; ${C('lightDist')} = |${C('toLight')}|`,
+            `${V('l')} = ${C('toLight')} / ${C('lightDist')}`,
+        ],
+        live: (ctx) => {
+            const h = ctx.sel.closest, sh = ctx.sel.shade;
+            if (!h) return [`row ${ctx.sel.j}: misses → the sky`];
+            return [
+                `row ${ctx.sel.j} (${h.name}): ${V('x')} = ${fv(h.x)}, &nbsp; ${C('lightDist')} = ${fmt(sh.lightDist)}`,
+                `${V('l')} = ${fv(sh.l)}, &nbsp; ${V('n')} · ${V('l')} = ${fmt(sh.ndotl)}`,
+            ];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'uLight', from: 'uLightPos', to: 'uLightPos' }, { piece: 'shade', from: 'vec3 x = rayAt', to: 'vec3 l = toLight' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'point', vectors: true, dragLight: true },
+        image: { rowBand: true },
+        controls: ['lightX'],
+        preset: { shadowOffset: true, lightPos: [0, 4.4, -3.6] },
+        checks: [
+            {
+                type: 'choice',
+                prompt: 'Why is <b>l</b> computed inside shade() now, for each hit point?',
+                options: [
+                    { text: 'The light is at a point, so the direction toward it depends on where x is', correct: true, why: 'Yes. Click different rays: l changes from hit to hit.' },
+                    { text: 'The light moves while the image is drawn', correct: false, why: 'It is fixed for the whole image (one uniform).' },
+                    { text: 'GLSL cannot pass a vector as a uniform', correct: false, why: 'uLightPos itself is a vec3 uniform.' },
+                ],
+            },
+            {
+                type: 'choice',
+                prompt: 'Why divide <code>toLight</code> by <code>lightDist</code> instead of calling normalize()?',
+                options: [
+                    { text: 'It gives the same unit vector, and the length is needed later anyway', correct: true, why: 'Yes: normalize() would compute the same length a second time.' },
+                    { text: 'normalize() would give a different direction', correct: false, why: 'It gives exactly the same vector.' },
+                    { text: 'To make l point away from the light', correct: false, why: 'Dividing by a positive number keeps the direction: l points toward the light.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 8,
+        title: 'The shadow ray',
+        text: `
+<p>Is the hit point ${V('x')} lit? Ask the scene: send a second ray, the
+<b>shadow ray</b>, from ${V('x')} toward the light, and trace it with the
+same <code>traceScene</code>.</p>
+<p>If it hits something <em>closer than the light</em>
+(<code>blocker.t &lt; lightDist</code>), that object blocks the light:
+${V('x')} is in shadow and gets only ambient light. A hit beyond the
+light does not count: the light is in front of it. This is the same idea
+as <i>t</i><sub>max</sub> in topic 6.</p>
+<p>Points that face away from the light (diffuse = 0) are dark anyway,
+so the code returns early and skips their shadow ray.</p>
+<p>Drag the light and watch the shadow rays.</p>`,
+        eq: [
+            `shadow ray: ${V('x')} + <i>t</i> ${V('l')}`,
+            `in shadow if it hits something with <i>t</i> &lt; ${C('lightDist')} → color = ${C('AMBIENT')} · ${C('hit.color')}`,
+        ],
+        live: (ctx) => {
+            const h = ctx.sel.closest, sh = ctx.sel.shade;
+            if (!h) return [`row ${ctx.sel.j}: misses → the sky`];
+            if (sh.diffuse <= 0) return [`row ${ctx.sel.j} (${h.name}): faces away from the light (n · l = ${fmt(sh.ndotl)}): no shadow ray, ambient only`];
+            return [
+                `row ${ctx.sel.j} (${h.name}): ${C('lightDist')} = ${fmt(sh.lightDist)}`,
+                sh.inShadow
+                    ? `shadow ray hits the ${sh.blocker.name} at <i>t</i> = ${fmt(sh.blocker.t)} &lt; ${fmt(sh.lightDist)} → <b>in shadow</b>`
+                    : `shadow ray reaches the light → <b>lit</b>`,
+            ];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'shade', from: 'if (diffuse == 0.0)', to: 'return ambient;                   // in shadow' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'point', shadowRays: true, dragLight: true },
+        image: { rowBand: true },
+        controls: ['lightX'],
+        preset: { shadowOffset: true, lightPos: [0, 4.4, -3.6] },
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click a ray whose hit point is in shadow.',
+                test: (j, ctx) => !!(ctx.rows[j].shade && ctx.rows[j].shade.inShadow),
+                right: 'Yes: its shadow ray is blocked before it reaches the light.',
+                wrong: 'That hit point is lit, faces away from the light, or the ray misses. Look for a red shadow ray.',
+            },
+            {
+                type: 'choice',
+                prompt: 'A shadow ray hits an object at <i>t</i> = 7, and the light is 5 away. Is the point in shadow?',
+                options: [
+                    { text: 'No: the object is beyond the light', correct: true, why: 'Yes: only blockers with t < lightDist are between x and the light.' },
+                    { text: 'Yes: the shadow ray hit something', correct: false, why: 'The object is behind the light, so it cannot block it.' },
+                ],
+            },
+            {
+                type: 'choice',
+                prompt: 'Why are the shadows not black?',
+                options: [
+                    { text: 'A point in shadow still gets the ambient term', correct: true, why: 'Yes: return ambient.' },
+                    { text: 'The light gets through a little', correct: false, why: 'The blocked point gets no diffuse or specular light at all.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 8,
+        title: 'Shadow acne: start off the surface',
+        text: `
+<p>This version starts the shadow ray exactly at ${V('x')}. Look at the
+image: the lit surfaces are covered in dark speckles. This is
+<b>shadow acne</b>.</p>
+<p>Why? ${V('x')} is computed in floating point, so it is rounded: often
+a hair <em>below</em> the surface. Then the shadow ray hits the very
+surface it starts on, at a tiny <i>t</i> &gt; 0, and the point is
+“in shadow” of itself. Whether that happens depends on the rounding at
+each point, so the pattern looks random.</p>
+<p>The fix: start the shadow ray a tiny step off the surface,
+${V('x')} + ε ${V('n')} (<code>EPSILON</code> = 0.001). ${V('n')} faces the
+side the light is on here (diffuse &gt; 0), so the step goes outward.
+Switch between the two versions.</p>`,
+        eq: [
+            `no offset: shadow ray from ${V('x')} &nbsp; → &nbsp; acne`,
+            `offset: shadow ray from ${V('x')} + ε ${V('n')}, ε = ${C('EPSILON')} = 0.001`,
+        ],
+        code: { file: 'frag', highlight: [{ piece: 'shadowRay' }, { piece: 'epsilon' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'point', shadowRays: true },
+        image: { rowBand: false },
+        controls: ['offset', 'res'],
+        preset: { shadowOffset: false, res: 'full', lightPos: [0, 4.4, -3.6] },
+        checks: [
+            {
+                type: 'choice',
+                prompt: 'Why is the shadow acne a random-looking pattern of speckles?',
+                options: [
+                    { text: 'Each point’s rounding error is different: some land below the surface, some above', correct: true, why: 'Yes. The ones below hit their own surface; the ones above do not.' },
+                    { text: 'The light flickers', correct: false, why: 'The light is fixed; the pattern stays the same as long as nothing moves.' },
+                    { text: 'The checkerboard texture', correct: false, why: 'The sphere and the triangle have no texture, and they get speckles too.' },
+                ],
+            },
+            {
+                type: 'choice',
+                prompt: 'Why does the offset go along <b>n</b>?',
+                options: [
+                    { text: 'n points out of the surface on the light’s side, so x + ε n is just outside it', correct: true, why: 'Yes: off the surface, so the shadow ray cannot hit it at a tiny t.' },
+                    { text: 'To make the shadows softer', correct: false, why: 'The shadows stay sharp: ε is far too small to move them visibly.' },
+                    { text: 'Any direction would work', correct: false, why: 'A step into the surface (−n) would make the acne worse.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 8,
+        title: 'The scene with shadows',
+        text: `
+<p>Now every pixel traces up to two rays: the camera ray, and, if its
+hit point faces the light, a shadow ray.</p>
+<p>Move the light and the sphere. Watch the shadow on the ground, and
+see when the sphere's shadow falls on the triangle. With the light low
+behind the sphere, the shadow stretches toward you.</p>`,
+        eq: [`each pixel: camera ray → closest hit → shadow ray toward the light → ambient only, or ambient + diffuse + specular`],
+        live: (ctx) => {
+            const h = ctx.sel.closest, sh = ctx.sel.shade;
+            if (!h) return [`row ${ctx.sel.j}: misses → the sky`];
+            const state_ = sh.diffuse <= 0 ? 'faces away (ambient only)' : sh.inShadow ? `in shadow of the ${sh.blocker.name}` : 'lit';
+            return [`row ${ctx.sel.j} (${h.name}): ${state_} → color = ${fv(sh.color)}`];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'shade' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'point', shadowRays: true, dragLight: true, dragSphere: true },
+        image: { rowBand: true },
+        controls: ['lightX', 'radius', 'eyeY', 'res'],
+        preset: { shadowOffset: true },
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click a ray whose hit point is lit: its shadow ray reaches the light.',
+                test: (j, ctx) => !!(ctx.rows[j].shade && ctx.rows[j].shade.diffuse > 0 && !ctx.rows[j].shade.inShadow),
+                right: 'Yes: nothing is between that point and the light.',
+                wrong: 'Not that one: it is in shadow, faces away from the light, or misses.',
+            },
+            {
+                type: 'choice',
+                prompt: 'How many rays does one pixel trace now, at most?',
+                options: [
+                    { text: 'Two: the camera ray and one shadow ray', correct: true, why: 'Yes. With more lights, one shadow ray per light.' },
+                    { text: 'One: shadows come from the light', correct: false, why: 'The shadow test is a second traceScene call, from the hit point.' },
+                    { text: 'One per object in the scene', correct: false, why: 'traceScene tests all the objects with one ray.' },
+                ],
+            },
+        ],
+    },
+
+    // ================= Topic 9: reflection =================
+    {
+        topic: 9,
+        title: 'The mirror direction',
+        text: `
+<p>Now the sphere is partly a mirror. When a ray hits it, the eye also
+sees what lies in the <b>reflected direction</b> ${V('r')}.</p>
+<p>Split ${V('d')} into a part along ${V('n')} and a part along the
+surface. A mirror turns the part along ${V('n')} around and keeps the
+rest:</p>
+<p style="text-align:center">${V('r')} = ${V('d')} − 2 (${V('d')} · ${V('n')}) ${V('n')}</p>
+<p>(${V('d')} · ${V('n')}) ${V('n')} is the part along ${V('n')}.
+Subtracting it once would leave only the part along the surface;
+subtracting it twice turns it around. GLSL's built-in
+<code>reflect(d, n)</code> computes the same thing.</p>
+<p>Click rays that hit the sphere; the pink arrow is ${V('r')}.</p>`,
+        eq: [`${V('r')} = ${V('d')} − 2 (${V('d')} · ${V('n')}) ${V('n')}`],
+        live: (ctx) => {
+            const p = ctx.sel.path, h = ctx.sel.closest;
+            if (!h) return [`row ${ctx.sel.j}: misses → the sky`];
+            if (h.mirror === 0) return [`row ${ctx.sel.j}: hits the ${h.name}, which is not a mirror: no reflected ray`];
+            const d = ctx.sel.dir, dn = dot(d, h.n);
+            const r = sub(d, mul(h.n, 2 * dn));
+            const next = p.segs[1];
+            return [
+                `${V('d')} = ${fv(d)}, &nbsp; ${V('n')} = ${fv(h.n)}, &nbsp; ${V('d')} · ${V('n')} = ${fmt(dn)}`,
+                `${V('r')} = ${fv(r)}, &nbsp; |${V('r')}| = ${fmt(len(r))}${next ? ' → it ' + (next.hit ? 'hits the ' + next.hit.name : 'sees the sky') : ''}`,
+            ];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'reflectDir' }, { piece: 'hitStruct', from: 'float mirror', to: 'float mirror' }, { piece: 'mirrorConsts', from: 'SPHERE_MIRROR', to: 'SPHERE_MIRROR' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'point', reflect: true },
+        image: { rowBand: true },
+        controls: [],
+        preset: { maxDepth: 1, shadowOffset: true, row: 5 },
+        checks: [
+            {
+                type: 'pickRow',
+                prompt: 'Click a ray whose reflection off the sphere hits the ground.',
+                test: (j, ctx) => {
+                    const s = ctx.rows[j].path && ctx.rows[j].path.segs[1];
+                    return !!(s && s.hit && s.hit.name === 'ground');
+                },
+                right: 'Yes: that part of the sphere shows the checkerboard.',
+                wrong: 'Not that one: it does not hit the sphere, or its reflection goes somewhere else.',
+            },
+            {
+                type: 'choice',
+                prompt: '<b>d</b> is unit length. How long is <b>r</b>?',
+                options: [
+                    { text: 'Also 1: a mirror changes the direction, not the length', correct: true, why: 'Yes: the part along the surface stays, the part along n only changes sign.' },
+                    { text: 'Shorter, because some light is absorbed', correct: false, why: 'Absorption is in the color (mirror = 0.6), not in the direction’s length.' },
+                    { text: '2, because of the 2 in the formula', correct: false, why: 'Check |r| in the numbers above.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 9,
+        title: 'Recursion: what the reflected ray sees',
+        text: `
+<p>What color does the reflected ray see? Exactly what any ray sees: trace
+it, find its closest hit, shade it. And if <em>that</em> hit is a mirror
+too, trace its reflected ray, and so on.</p>
+<p>So the color of a ray is defined using the color of another ray: a
+<b>recursive</b> definition. With <i>m</i> = how much of a mirror the
+surface is (0.6 for the sphere):</p>
+<p style="text-align:center">color(ray) = (1 − <i>m</i>) · shade(hit) + <i>m</i> · color(reflected ray)</p>
+<p>A recursion needs a stop. Here it is a <b>maximum depth</b>: after that
+many bounces, the reflected part is dropped (it counts as black). The
+reflected ray also starts at ${V('x')} + ε ${V('n')}, for the same reason
+as the shadow ray.</p>`,
+        eq: [
+            `color(ray, depth) = (1 − <i>m</i>) · shade(ray, hit) + <i>m</i> · color(reflected ray, depth − 1)`,
+            `at depth 0: color = (1 − <i>m</i>) · shade(ray, hit)`,
+        ],
+        live: (ctx) => {
+            const p = ctx.sel.path;
+            if (!p) return [];
+            return p.segs.map((sg, k) => `ray ${k} (weight ${fmt(sg.weight)}): ${sg.hit ? sg.hit.name + (sg.hit.mirror ? ', mirror ' + fmt(sg.hit.mirror, 1) : '') : 'the sky'}`)
+                .concat([`pixel color = ${fv(p.color)}`]);
+        },
+        code: { file: 'frag', highlight: [{ piece: 'main9', from: 'color += weight * (1.0', to: 'reflectDir(ray.dir' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'point', reflect: true },
+        image: { rowBand: true },
+        controls: ['depth'],
+        preset: { maxDepth: 1 },
+        checks: [
+            {
+                type: 'choice',
+                prompt: 'Set the max depth to 0. Why does the sphere get darker?',
+                options: [
+                    { text: 'Its mirror part (60%) is dropped, so only 40% of its own shading is left', correct: true, why: 'Yes: (1 − 0.6) · shade, and nothing for the reflection.' },
+                    { text: 'The light is turned off', correct: false, why: 'The ground and triangle do not change: only the mirror does.' },
+                    { text: 'The normal flips', correct: false, why: 'The normal is the same; the reflected ray is just not traced.' },
+                ],
+            },
+            {
+                type: 'choice',
+                prompt: 'Why does the reflected ray start at <b>x</b> + ε <b>n</b>, not at <b>x</b>?',
+                options: [
+                    { text: 'Otherwise it can hit the sphere it starts on, like shadow acne', correct: true, why: 'Yes: same rounding problem, same fix.' },
+                    { text: 'To make the reflection blurry', correct: false, why: 'ε is far too small to blur anything.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 9,
+        title: 'No recursion in GLSL: a loop',
+        text: `
+<p>On the CPU we could write <code>trace()</code> as a function that calls
+itself. GLSL <b>does not allow recursion</b>: a function may not call
+itself (GPUs have no call stack for it).</p>
+<p>So <code>main()</code> unrolls it into a loop. <code>weight</code> is
+how much the current ray still counts toward the pixel. Each pass:</p>
+<ol>
+<li>trace the ray; if it misses, add weight × the sky and stop;</li>
+<li>add weight × (1 − <i>m</i>) × the hit's own shading;</li>
+<li>stop if the surface is not a mirror, or at the depth limit;</li>
+<li>otherwise weight *= <i>m</i>, and the reflected ray becomes the ray.</li>
+</ol>
+<p>A GLSL loop needs a fixed upper limit, <code>MAX_BOUNCES</code>; the
+slider's <code>uMaxDepth</code> ends it earlier with <code>break</code>.</p>`,
+        eq: [
+            `${C('color += weight * (1.0 - hit.mirror) * shade(ray, hit)')}`,
+            `${C('weight *= hit.mirror')} → after <i>k</i> mirror bounces, weight = <i>m</i><sup><i>k</i></sup>`,
+        ],
+        live: (ctx) => {
+            const p = ctx.sel.path;
+            if (!p) return [];
+            return p.segs.map((sg, k) => `bounce ${k}: weight = ${fmt(sg.weight)}, ${sg.hit ? 'hits the ' + sg.hit.name : 'the sky'}`);
+        },
+        code: { file: 'frag', highlight: [{ piece: 'main9' }, { piece: 'mirrorConsts', from: 'MAX_BOUNCES', to: 'MAX_BOUNCES' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'point', reflect: true },
+        image: { rowBand: true },
+        controls: ['depth'],
+        preset: { maxDepth: 1 },
+        checks: [
+            {
+                type: 'choice',
+                prompt: 'Why is the reflection a loop and not a function that calls itself?',
+                options: [
+                    { text: 'GLSL does not allow a function to call itself', correct: true, why: 'Yes. A loop with a running weight computes the same sum.' },
+                    { text: 'Loops are always faster', correct: false, why: 'On a CPU, recursion would be fine here. In GLSL it is simply not allowed.' },
+                    { text: 'Only main() can call traceScene()', correct: false, why: 'Any function can: shade() calls it for the shadow ray.' },
+                ],
+            },
+            {
+                type: 'choice',
+                prompt: 'A ray bounces off two mirrors, each with <i>m</i> = 0.6. How much does the third ray count?',
+                options: [
+                    { text: '0.36', correct: true, why: 'Yes: weight = 0.6 × 0.6.' },
+                    { text: '1.2', correct: false, why: 'The weights multiply, they do not add: each mirror passes on only part.' },
+                    { text: '0.6', correct: false, why: 'That is after one mirror. The second mirror multiplies by 0.6 again.' },
+                ],
+            },
+        ],
+    },
+    {
+        topic: 9,
+        title: 'How deep? The finished ray tracer',
+        text: `
+<p>This is the whole ray tracer: one ray per pixel, the closest hit,
+shading with a shadow ray, and reflections.</p>
+<p>Move the depth slider from 0 to 5. From 0 to 1 the sphere changes a lot.
+From 1 to 5, nothing changes. The sphere is <b>convex</b>: a ray
+reflected off it leaves and never comes back to it. It hits the ground,
+the triangle or the sky, none of which is a mirror, so the loop stops
+there anyway.</p>
+<p>Deeper bounces matter when mirrors face each other. Ideas to try on
+your own: make the ground a mirror too, add a second sphere, or add
+refraction for glass.</p>`,
+        eq: [`each pixel: camera ray → closest hit → shade (with a shadow ray) → reflected ray → …`],
+        live: (ctx) => {
+            const p = ctx.sel.path;
+            if (!p) return [];
+            return [`row ${ctx.sel.j}: ${p.segs.length} ray${p.segs.length > 1 ? 's' : ''} traced (plus shadow rays) → color = ${fv(p.color)}`];
+        },
+        code: { file: 'frag', highlight: [{ piece: 'main9' }] },
+        diagram: { kind: 'camera', view: 'lit', objects: ['sphere', 'plane', 'tri'], select: true, hits: 'first', light: 'point', reflect: true, dragLight: true, dragSphere: true },
+        image: { rowBand: true },
+        controls: ['depth', 'lightX', 'radius', 'eyeY', 'fov', 'res'],
+        preset: { maxDepth: 3 },
+        checks: [
+            {
+                type: 'choice',
+                prompt: 'Why do max depth 1 and max depth 5 give the same image here?',
+                options: [
+                    { text: 'The only mirror is a convex sphere: a reflected ray never hits it again', correct: true, why: 'Yes. After one bounce the ray hits something that is not a mirror, and the loop stops.' },
+                    { text: 'MAX_BOUNCES is 1', correct: false, why: 'It is 5; the loop could go on, but it breaks at a surface that is not a mirror.' },
+                    { text: 'The reflections are too dark to see', correct: false, why: 'A second bounce would still count 0.36: easy to see. There just is none.' },
+                ],
+            },
+            {
+                type: 'pickRow',
+                prompt: 'Click a ray that sees the sky in the sphere’s reflection.',
+                test: (j, ctx) => {
+                    const p = ctx.rows[j].path;
+                    return !!(p && p.segs.length > 1 && !p.segs[p.segs.length - 1].hit);
+                },
+                right: 'Yes: it bounces off the sphere and misses everything.',
+                wrong: 'Not that one: it does not hit the sphere, or its reflection hits something.',
             },
         ],
     },
